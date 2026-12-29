@@ -7,9 +7,10 @@
 # - SERVICE_URL_WEB_3000 / SERVICE_URL_API_3001 fazem o Coolify gerar os domínios de
 #   `web` e `api` (sslip.io ou o domínio curinga do servidor). Para usar seu domínio,
 #   troque-o em Domains: as URLs abaixo acompanham a mudança no próximo deploy.
-# - Única variável obrigatória: SUPERADMIN_EMAIL (o Coolify bloqueia o deploy até ser
-#   preenchida). A senha inicial do Super Admin é gerada em SERVICE_PASSWORD_SUPERADMIN.
-# - postgres, redis, minio e evolution NÃO recebem domínio: ficam só na rede interna.
+# - Variáveis obrigatórias (o Coolify bloqueia o deploy até serem preenchidas):
+#   SUPERADMIN_EMAIL, EVOLUTION_API_URL e EVOLUTION_API_KEY (Evolution já existente).
+#   A senha inicial do Super Admin é gerada em SERVICE_PASSWORD_SUPERADMIN.
+# - postgres, redis e minio NÃO recebem domínio: ficam só na rede interna.
 # Guia completo: docs/deployment/COOLIFY.md
 # =============================================================================
 
@@ -32,9 +33,11 @@ x-app-env: &app-env
   META_WEBHOOK_VERIFY_TOKEN: ${SERVICE_PASSWORD_METAVERIFY}
   META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v22.0}
   GOOGLE_ADS_API_VERSION: ${GOOGLE_ADS_API_VERSION:-v21}
-  EVOLUTION_API_URL: http://evolution:8080
-  EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
-  EVOLUTION_WEBHOOK_BASE_URL: http://api:3001
+  # Evolution API já existente (fora desta stack): endereço e chave global (AUTHENTICATION_API_KEY dela).
+  EVOLUTION_API_URL: ${EVOLUTION_API_URL:?}
+  EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?}
+  # Para onde a Evolution envia os webhooks: por padrão, o endereço público da api.
+  EVOLUTION_WEBHOOK_BASE_URL: ${EVOLUTION_WEBHOOK_BASE_URL:-${SERVICE_URL_API}}
   REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-true}
   SENTRY_DSN: ${SENTRY_DSN:-}
   LOG_JSON: "true"
@@ -87,49 +90,6 @@ services:
       interval: 15s
       timeout: 5s
       retries: 10
-
-  # Conexão WhatsApp por QR Code (não oficial). Sem domínio público:
-  # a API conversa com ela pela rede interna e recebe webhooks em http://api:3001.
-  evolution:
-    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:v2.3.8}
-    restart: unless-stopped
-    environment:
-      SERVER_TYPE: http
-      SERVER_PORT: "8080"
-      SERVER_URL: http://evolution:8080
-      AUTHENTICATION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
-      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
-      DATABASE_ENABLED: "true"
-      DATABASE_PROVIDER: postgresql
-      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-leadplatform}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-leadplatform}?schema=evolution_api
-      DATABASE_CONNECTION_CLIENT_NAME: lead_platform
-      DATABASE_SAVE_DATA_INSTANCE: "true"
-      # Necessário para baixar mídias recebidas (getBase64FromMediaMessage).
-      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
-      DATABASE_SAVE_MESSAGE_UPDATE: "false"
-      DATABASE_SAVE_DATA_CONTACTS: "false"
-      DATABASE_SAVE_DATA_CHATS: "false"
-      DATABASE_SAVE_DATA_HISTORIC: "false"
-      CACHE_REDIS_ENABLED: "true"
-      CACHE_REDIS_URI: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379/6
-      CACHE_REDIS_PREFIX_KEY: evolution
-      CACHE_REDIS_SAVE_INSTANCES: "false"
-      CACHE_LOCAL_ENABLED: "false"
-      WEBHOOK_GLOBAL_ENABLED: "false"
-      CONFIG_SESSION_PHONE_CLIENT: ${EVOLUTION_SESSION_CLIENT:-Lead Platform}
-      CONFIG_SESSION_PHONE_NAME: Chrome
-      QRCODE_LIMIT: "30"
-      DEL_INSTANCE: "false"
-      LANGUAGE: pt-BR
-      LOG_LEVEL: ERROR,WARN,INFO
-      LOG_BAILEYS: error
-    volumes:
-      - evolution-instances:/evolution/instances
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
 
   # Executa a cada deploy: migrações, papéis de banco (RLS) e seed. Termina em seguida.
   migrate:
@@ -240,4 +200,3 @@ volumes:
   postgres-data:
   redis-data:
   minio-data:
-  evolution-instances:

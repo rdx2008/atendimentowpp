@@ -119,7 +119,7 @@ export class WebhooksController {
   // ------------------------------------------------------------- Evolution
   /**
    * A Evolution não assina webhooks. A URL contém um token aleatório de 256 bits por
-   * número, e a Evolution roda na rede interna do Docker (sem domínio público).
+   * número (secreto); por isso pode ser exposta no domínio público da API, via HTTPS.
    */
   @Post('evolution/:token')
   @HttpCode(200)

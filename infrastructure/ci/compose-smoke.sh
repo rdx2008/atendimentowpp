@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sobe o docker-compose.yml de produção (o mesmo que o Coolify usa) e confere se a
 # stack fica saudável: migrações + RLS + seed, API, worker, painel, Evolution e login.
+# Em produção a Evolution é externa; aqui sobe uma descartável (infrastructure/ci/evolution.yml).
 # Os valores SERVICE_* simulam o que o Coolify gera no primeiro deploy.
 set -euo pipefail
 STAGE=init
@@ -19,18 +20,20 @@ SERVICE_PASSWORD_SYSTEMDB=$(rand 32)
 SERVICE_PASSWORD_REDIS=$(rand 32)
 SERVICE_PASSWORD_64_JWT=$(rand 64)
 SERVICE_PASSWORD_64_ENCRYPTION=$(rand 64)
-SERVICE_PASSWORD_64_EVOLUTION=$(rand 64)
 SERVICE_PASSWORD_64_BACKUP=$(rand 64)
 SERVICE_PASSWORD_METAVERIFY=$(rand 32)
 SERVICE_USER_MINIO=$(rand 16)
 SERVICE_PASSWORD_MINIO=$(rand 32)
 SERVICE_PASSWORD_SUPERADMIN=$ADMIN_PASSWORD
 SUPERADMIN_EMAIL=$ADMIN_EMAIL
+EVOLUTION_API_URL=http://evolution:8080
+EVOLUTION_API_KEY=$(rand 64)
+EVOLUTION_WEBHOOK_BASE_URL=http://api:3001
 EOF
 
 # exclude_from_hc é uma chave do Coolify; o docker compose puro não a aceita.
 grep -v 'exclude_from_hc' docker-compose.yml > docker-compose.smoke.yml
-DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml)
+DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml -f infrastructure/ci/evolution.yml)
 
 cleanup() {
   status=$?
@@ -92,5 +95,8 @@ for i in $(seq 1 30); do
   if [ "$i" = 30 ]; then echo "Evolution não respondeu"; exit 1; fi
   sleep 5
 done
+
+echo "API autenticando na Evolution com EVOLUTION_API_URL/EVOLUTION_API_KEY:"
+node_in api "fetch(process.env.EVOLUTION_API_URL+'/instance/fetchInstances',{headers:{apikey:process.env.EVOLUTION_API_KEY}}).then(async r=>{console.log(r.status,(await r.text()).slice(0,200));process.exit(r.ok?0:1)})"
 
 echo "Stack saudável."

@@ -53,7 +53,7 @@ const schema = z.object({
   META_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
   META_GRAPH_VERSION: z.string().default('v22.0'),
 
-  EVOLUTION_API_URL: z.string().optional(),
+  EVOLUTION_API_URL: z.string().optional().transform((v) => (v ? noTrailingSlash(v) : v)),
   EVOLUTION_API_KEY: z.string().optional(),
   EVOLUTION_WEBHOOK_BASE_URL: z.string().default('http://api:3001'),
 

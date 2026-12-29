@@ -3,6 +3,7 @@
 # stack fica saudável: migrações + RLS + seed, API, worker, painel, Evolution e login.
 # Os valores SERVICE_* simulam o que o Coolify gera no primeiro deploy.
 set -euo pipefail
+STAGE=init
 cd "$(dirname "$0")/../.."
 
 rand() { head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
@@ -38,6 +39,15 @@ cleanup() {
     "${DC[@]}" ps -a || true
     "${DC[@]}" logs --no-color --tail=150 || true
     echo "::endgroup::"
+    # Também como anotações do GitHub (visíveis no resumo da execução).
+    annotate() { local t=$1 m; m=$(cat); m=${m//'%'/'%25'}; m=${m//$'\r'/'%0D'}; m=${m//$'\n'/'%0A'}; echo "::error title=$t::$m"; }
+    [ "$STAGE" != checks ] && tail -c 6000 /tmp/smoke-stage.log 2>/dev/null | annotate "falha na etapa $STAGE" || true
+    "${DC[@]}" ps -a --format '{{.Service}} {{.Status}}' 2>&1 | annotate "estado dos serviços" || true
+    for s in $("${DC[@]}" config --services); do
+      st=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$("${DC[@]}" ps -aq "$s")" 2>/dev/null || echo "sem container")
+      case "$st" in "running 0 healthy"|"running 0 "|"exited 0 ") continue ;; esac
+      "${DC[@]}" logs --no-color --tail=40 "$s" 2>&1 | tail -c 6000 | annotate "$s ($st)" || true
+    done
   fi
   "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   rm -f .env.smoke docker-compose.smoke.yml
@@ -45,9 +55,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${DC[@]}" config --quiet
-"${DC[@]}" build
-"${DC[@]}" up -d
+STAGE=config; "${DC[@]}" config --quiet
+STAGE=build; BUILDKIT_PROGRESS=plain "${DC[@]}" build 2>&1 | tee /tmp/smoke-stage.log
+STAGE=up; "${DC[@]}" up -d 2>&1 | tee /tmp/smoke-stage.log
+STAGE=checks
 
 health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$("${DC[@]}" ps -aq "$1")" 2>/dev/null || echo missing; }
 

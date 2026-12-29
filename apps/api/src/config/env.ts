@@ -1,0 +1,79 @@
+import { z } from 'zod';
+
+const bool = z
+  .string()
+  .optional()
+  .transform((v) => v === 'true' || v === '1');
+
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().default(3001),
+  APP_URL: z.string().url(),
+  API_PUBLIC_URL: z.string().url(),
+  /** Hosts adicionais permitidos no CORS do painel (separados por vírgula). */
+  CORS_EXTRA_ORIGINS: z.string().optional(),
+  DATABASE_URL: z.string().min(1),
+  DATABASE_SYSTEM_URL: z.string().min(1),
+  REDIS_URL: z.string().min(1),
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET precisa de ao menos 32 caracteres'),
+  JWT_ACCESS_TTL: z.coerce.number().default(900),
+  REFRESH_TTL_DAYS: z.coerce.number().default(14),
+  ENCRYPTION_KEY: z.string().min(32),
+  ENCRYPTION_KEY_PREVIOUS: z.string().optional(),
+  REQUIRE_ADMIN_MFA: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  COOKIE_SECURE: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+  /**
+   * Proxies confiáveis para obter o IP real do cliente (express "trust proxy").
+   * Padrão: redes privadas (Traefik do Coolify + proxy do Next.js na rede Docker).
+   */
+  TRUST_PROXY: z
+    .string()
+    .default('loopback, linklocal, uniquelocal')
+    .transform((v) => (/^\d+$/.test(v) ? Number(v) : v)),
+
+  S3_ENDPOINT: z.string().optional(),
+  S3_REGION: z.string().default('us-east-1'),
+  S3_BUCKET: z.string().default('lead-platform'),
+  S3_ACCESS_KEY: z.string().optional(),
+  S3_SECRET_KEY: z.string().optional(),
+  S3_FORCE_PATH_STYLE: z
+    .string()
+    .optional()
+    .transform((v) => v !== 'false'),
+
+  META_APP_SECRET: z.string().optional(),
+  META_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
+  META_GRAPH_VERSION: z.string().default('v22.0'),
+
+  EVOLUTION_API_URL: z.string().optional(),
+  EVOLUTION_API_KEY: z.string().optional(),
+  EVOLUTION_WEBHOOK_BASE_URL: z.string().default('http://api:3001'),
+
+  TRACKER_DIST_PATH: z.string().optional(),
+  SENTRY_DSN: z.string().optional(),
+  LOG_JSON: bool,
+});
+
+export type Env = z.infer<typeof schema>;
+
+let cached: Env | null = null;
+
+export function loadEnv(): Env {
+  if (cached) return cached;
+  const parsed = schema.safeParse(process.env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`).join('\n');
+    // Falha cedo e com mensagem clara (comum ao configurar variáveis no Coolify).
+    throw new Error(`Configuração inválida da API:\n${issues}`);
+  }
+  cached = parsed.data;
+  return cached;
+}
+
+export const ENV = Symbol('ENV');

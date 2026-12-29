@@ -1,0 +1,28 @@
+{
+  "name": "@lead/database",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "generate": "prisma generate",
+    "build": "prisma generate && tsc -p tsconfig.json",
+    "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
+    "migrate:deploy": "prisma migrate deploy",
+    "migrate:diff": "prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script",
+    "setup": "node dist/scripts/setup-roles.js",
+    "seed": "node dist/scripts/seed.js",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.0",
+    "@node-rs/argon2": "^2.0.2",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "prisma": "^6.19.0",
+    "@types/pg": "^8.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

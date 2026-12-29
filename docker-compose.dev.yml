@@ -1,0 +1,59 @@
+# Infraestrutura local para desenvolvimento (a aplicação roda com pnpm dev:*).
+# Uso: docker compose -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: leadplatform
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: leadplatform
+    ports: ["5432:5432"]
+    volumes: [dev-postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U leadplatform"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "devredis", "--maxmemory-policy", "noeviction"]
+    ports: ["6379:6379"]
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: devminio
+      MINIO_ROOT_PASSWORD: devminiopassword
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [dev-minio:/data]
+
+  evolution:
+    image: evoapicloud/evolution-api:latest
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://localhost:8080
+      AUTHENTICATION_API_KEY: dev-evolution-key-change-me
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://leadplatform:devpassword@postgres:5432/leadplatform?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: lead_platform_dev
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://:devredis@redis:6379/6
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_LOCAL_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN,INFO
+    ports: ["8080:8080"]
+    # No dev, a Evolution entrega webhooks na API que roda no host.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  dev-postgres:
+  dev-minio:

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: leadplatform
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_ADMIN_URL: postgresql://ci:ci@localhost:5432/leadplatform
+      APP_DB_PASSWORD: ci-app-user-password-0001
+      SYSTEM_DB_PASSWORD: ci-app-system-password-0001
+      DATABASE_URL: postgresql://app_user:ci-app-user-password-0001@localhost:5432/leadplatform
+      DATABASE_SYSTEM_URL: postgresql://app_system:ci-app-system-password-0001@localhost:5432/leadplatform
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r run build
+      - run: pnpm -r run typecheck
+      - name: Aplicar migrações e papéis (valida o SQL e o RLS)
+        run: |
+          pnpm --filter @lead/database migrate:deploy
+          pnpm --filter @lead/database setup
+      - name: Testes unitários e de isolamento multiempresa
+        run: pnpm -r run test
+        env:
+          RUN_DB_TESTS: "1"
+
+  # Deploy: o Coolify reconstrói a stack via webhook. Configure os secrets
+  # COOLIFY_WEBHOOK_URL (Deploy Webhook do recurso) e COOLIFY_TOKEN (API token).
+  deploy:
+    needs: build-test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    steps:
+      - name: Disparar deploy no Coolify
+        env:
+          WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then echo "COOLIFY_WEBHOOK_URL não configurado — pulando deploy"; exit 0; fi
+          curl --fail -sS -X GET "$WEBHOOK" -H "Authorization: Bearer $TOKEN"

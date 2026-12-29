@@ -1,0 +1,30 @@
+{
+  "name": "@lead/worker",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsc-watch -p tsconfig.build.json --onSuccess \"node dist/main.js\"",
+    "start": "node dist/main.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.800.0",
+    "@lead/database": "workspace:*",
+    "@lead/integrations": "workspace:*",
+    "@lead/shared": "workspace:*",
+    "@sentry/node": "^9.15.0",
+    "@socket.io/redis-emitter": "^5.1.0",
+    "bullmq": "^5.52.0",
+    "ioredis": "^5.6.1",
+    "pino": "^9.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsc-watch": "^6.2.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,281 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import useSWR from 'swr';
+import { Building2, Plus } from 'lucide-react';
+import { createTenantSchema } from '@lead/shared';
+import { api, ApiError, errorMessage } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { formatDateTime } from '@/lib/format';
+import { Alert, Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, Field, Input, PageHeader, Select, Table, TableMessage, TBody, TD, TH, THead, TR } from '@/components/ui';
+import { useToast } from '@/components/ui/toast';
+
+interface Plan {
+  id: string;
+  code: string;
+  name: string;
+  limits: Record<string, number>;
+}
+
+interface TenantRow {
+  id: string;
+  name: string;
+  legalName: string | null;
+  documentNumber: string | null;
+  status: 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
+  timezone: string;
+  currency: string;
+  createdAt: string;
+  plan: { code: string; name: string } | null;
+  membersCount: number;
+}
+
+const STATUS: Record<TenantRow['status'], { label: string; tone: 'success' | 'danger' | 'neutral' }> = {
+  ACTIVE: { label: 'Ativa', tone: 'success' },
+  SUSPENDED: { label: 'Suspensa', tone: 'danger' },
+  ARCHIVED: { label: 'Arquivada', tone: 'neutral' },
+};
+
+const EMPTY = { name: '', legalName: '', documentNumber: '', timezone: 'America/Sao_Paulo', currency: 'BRL', planCode: '', ownerName: '', ownerEmail: '', ownerPassword: '' };
+
+function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean; onClose: () => void; plans: Plan[]; onCreated: () => void }) {
+  const [form, setForm] = React.useState(EMPTY);
+  const [errors, setErrors] = React.useState<Record<string, string>>({});
+  const [error, setError] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  React.useEffect(() => {
+    if (open) {
+      setForm(EMPTY);
+      setErrors({});
+      setError(null);
+    }
+  }, [open]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const body = {
+      name: form.name.trim(),
+      ...(form.legalName.trim() ? { legalName: form.legalName.trim() } : {}),
+      ...(form.documentNumber.trim() ? { documentNumber: form.documentNumber.trim() } : {}),
+      timezone: form.timezone.trim() || 'America/Sao_Paulo',
+      currency: form.currency.trim().toUpperCase() || 'BRL',
+      ...(form.planCode ? { planCode: form.planCode } : {}),
+      owner: { name: form.ownerName.trim(), email: form.ownerEmail.trim(), password: form.ownerPassword },
+    };
+    const parsed = createTenantSchema.safeParse(body);
+    if (!parsed.success) {
+      const fe: Record<string, string> = {};
+      for (const i of parsed.error.issues) fe[i.path.join('.')] = i.message;
+      setErrors(fe);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<{ ownerExisted?: boolean }>('/tenants', body);
+      onCreated();
+      onClose();
+      if (r?.ownerExisted) setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+      if (err instanceof ApiError) setErrors(err.fieldErrors());
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      size="lg"
+      title="Nova empresa"
+      description="Cria a empresa e o usuário proprietário. Se o e-mail já existir, o usuário é vinculado como proprietário."
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button type="submit" form="create-tenant" loading={busy}>
+            Criar empresa
+          </Button>
+        </>
+      }
+    >
+      <form id="create-tenant" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        {error && <Alert tone="danger" className="sm:col-span-2">{error}</Alert>}
+        <Field label="Nome fantasia *" error={errors.name}>
+          <Input value={form.name} onChange={set('name')} autoFocus invalid={!!errors.name} />
+        </Field>
+        <Field label="Razão social" error={errors.legalName}>
+          <Input value={form.legalName} onChange={set('legalName')} />
+        </Field>
+        <Field label="CNPJ / documento" error={errors.documentNumber}>
+          <Input value={form.documentNumber} onChange={set('documentNumber')} />
+        </Field>
+        <Field label="Plano" error={errors.planCode}>
+          <Select value={form.planCode} onChange={set('planCode')}>
+            <option value="">Padrão (sem plano)</option>
+            {plans.map((p) => (
+              <option key={p.id} value={p.code}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Fuso horário" error={errors.timezone}>
+          <Input value={form.timezone} onChange={set('timezone')} />
+        </Field>
+        <Field label="Moeda" error={errors.currency}>
+          <Input value={form.currency} maxLength={3} onChange={set('currency')} />
+        </Field>
+        <p className="pt-2 text-sm font-semibold sm:col-span-2">Proprietário</p>
+        <Field label="Nome *" error={errors['owner.name']}>
+          <Input value={form.ownerName} onChange={set('ownerName')} invalid={!!errors['owner.name']} />
+        </Field>
+        <Field label="E-mail *" error={errors['owner.email']}>
+          <Input type="email" value={form.ownerEmail} onChange={set('ownerEmail')} invalid={!!errors['owner.email']} />
+        </Field>
+        <Field label="Senha inicial *" error={errors['owner.password']} hint="Mínimo de 10 caracteres, com letras e números." className="sm:col-span-2">
+          <Input type="password" autoComplete="new-password" value={form.ownerPassword} onChange={set('ownerPassword')} invalid={!!errors['owner.password']} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
+export default function EmpresasPage() {
+  const { me, switchTenant } = useAuth();
+  const toast = useToast();
+  const allowed = !!me?.user.isSuperAdmin && !me.mfaSetupRequired;
+  const { data: tenants, error, isLoading, mutate } = useSWR<TenantRow[]>(allowed ? '/tenants' : null);
+  const { data: plans = [] } = useSWR<Plan[]>(allowed ? '/plans' : null);
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [suspending, setSuspending] = React.useState<TenantRow | null>(null);
+  const [busy, setBusy] = React.useState<string | null>(null);
+
+  async function update(t: TenantRow, body: Record<string, unknown>, ok: string) {
+    setBusy(t.id);
+    try {
+      await api.patch(`/tenants/${t.id}`, body);
+      toast.success(ok);
+      setSuspending(null);
+      await mutate();
+    } catch (err) {
+      toast.error('Não foi possível atualizar', errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!me?.user.isSuperAdmin) return <Alert tone="warning">Área restrita ao Super Admin.</Alert>;
+  if (me.mfaSetupRequired)
+    return (
+      <Alert tone="warning" title="MFA obrigatório">
+        Ative a autenticação em dois fatores para administrar empresas.{' '}
+        <Link href="/configuracoes?tab=perfil&mfa=setup" className="font-medium underline">
+          Configurar MFA
+        </Link>
+      </Alert>
+    );
+
+  return (
+    <div>
+      <PageHeader
+        title="Empresas"
+        description="Cadastro administrativo de clientes da plataforma (Super Admin). Todas as ações são auditadas."
+        actions={
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4" /> Nova empresa
+          </Button>
+        }
+      />
+      {error && <Alert tone="danger" className="mb-4">{errorMessage(error)}</Alert>}
+      <Card>
+        <Table>
+          <THead>
+            <tr>
+              <TH>Empresa</TH>
+              <TH>Status</TH>
+              <TH>Plano</TH>
+              <TH className="text-right">Usuários</TH>
+              <TH>Criada em</TH>
+              <TH className="text-right">Ações</TH>
+            </tr>
+          </THead>
+          <TBody>
+            {isLoading && <TableMessage colSpan={6}>Carregando...</TableMessage>}
+            {tenants?.length === 0 && (
+              <tr>
+                <td colSpan={6}>
+                  <EmptyState icon={Building2} title="Nenhuma empresa cadastrada" />
+                </td>
+              </tr>
+            )}
+            {tenants?.map((t) => (
+              <TR key={t.id}>
+                <TD>
+                  <p className="font-medium">{t.name}</p>
+                  <p className="text-xs text-muted-foreground">{[t.legalName, t.documentNumber].filter(Boolean).join(' · ') || t.timezone}</p>
+                </TD>
+                <TD>
+                  <Badge tone={STATUS[t.status].tone}>{STATUS[t.status].label}</Badge>
+                </TD>
+                <TD>
+                  <Select
+                    className="h-8 w-[170px] text-xs"
+                    value={t.plan?.code ?? ''}
+                    disabled={busy === t.id}
+                    onChange={(e) => void update(t, { planCode: e.target.value || null }, 'Plano atualizado')}
+                    aria-label="Plano"
+                  >
+                    <option value="">Padrão</option>
+                    {plans.map((p) => (
+                      <option key={p.id} value={p.code}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                </TD>
+                <TD className="text-right">{t.membersCount}</TD>
+                <TD className="whitespace-nowrap text-muted-foreground">{formatDateTime(t.createdAt)}</TD>
+                <TD>
+                  <div className="flex justify-end gap-2">
+                    {t.status === 'ACTIVE' && me.activeTenant?.id !== t.id && (
+                      <Button size="sm" variant="ghost" onClick={() => void switchTenant(t.id).then(() => toast.success('Empresa ativa', t.name)).catch((err) => toast.error('Falha', errorMessage(err)))}>
+                        Acessar
+                      </Button>
+                    )}
+                    {t.status === 'ACTIVE' ? (
+                      <Button size="sm" variant="outline" onClick={() => setSuspending(t)}>
+                        Suspender
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="outline" loading={busy === t.id} onClick={() => void update(t, { status: 'ACTIVE' }, 'Empresa reativada')}>
+                        Ativar
+                      </Button>
+                    )}
+                  </div>
+                </TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+      </Card>
+      <CreateTenantDialog open={createOpen} onClose={() => setCreateOpen(false)} plans={plans} onCreated={() => (toast.success('Empresa criada'), void mutate())} />
+      <ConfirmDialog
+        open={!!suspending}
+        onClose={() => setSuspending(null)}
+        onConfirm={() => suspending && update(suspending, { status: 'SUSPENDED' }, 'Empresa suspensa')}
+        loading={!!busy}
+        danger
+        title="Suspender empresa"
+        confirmLabel="Suspender"
+        description={`Os usuários de "${suspending?.name}" perderão o acesso imediatamente. O rastreamento e os webhooks podem ser recusados enquanto a empresa estiver suspensa.`}
+      />
+    </div>
+  );
+}

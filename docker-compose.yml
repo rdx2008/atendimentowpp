@@ -1,0 +1,232 @@
+# =============================================================================
+# Lead Platform — stack de produção para o Coolify (Build Pack: Docker Compose)
+#
+# - Variáveis SERVICE_PASSWORD_* / SERVICE_USER_* são geradas e guardadas pelo
+#   próprio Coolify na primeira implantação (mesmo valor em todos os serviços).
+# - Defina no Coolify: APP_URL, API_PUBLIC_URL, SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD
+#   e os domínios dos serviços `web` (porta 3000) e `api` (porta 3001).
+# - postgres, redis, minio e evolution NÃO recebem domínio: ficam só na rede interna.
+# Guia completo: docs/deployment/COOLIFY.md
+# =============================================================================
+
+x-app-env: &app-env
+  NODE_ENV: production
+  APP_URL: ${APP_URL}
+  API_PUBLIC_URL: ${API_PUBLIC_URL}
+  DATABASE_URL: postgresql://app_user:${SERVICE_PASSWORD_APPDB}@postgres:5432/${POSTGRES_DB:-leadplatform}?connection_limit=10
+  DATABASE_SYSTEM_URL: postgresql://app_system:${SERVICE_PASSWORD_SYSTEMDB}@postgres:5432/${POSTGRES_DB:-leadplatform}?connection_limit=5
+  REDIS_URL: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379/0
+  JWT_SECRET: ${SERVICE_PASSWORD_64_JWT}
+  # ATENÇÃO: perder esta chave = perder todas as credenciais salvas. Guarde uma cópia fora do servidor.
+  ENCRYPTION_KEY: ${SERVICE_PASSWORD_64_ENCRYPTION}
+  ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
+  S3_ENDPOINT: http://minio:9000
+  S3_BUCKET: ${S3_BUCKET:-lead-platform}
+  S3_ACCESS_KEY: ${SERVICE_USER_MINIO}
+  S3_SECRET_KEY: ${SERVICE_PASSWORD_MINIO}
+  META_APP_SECRET: ${META_APP_SECRET:-}
+  META_WEBHOOK_VERIFY_TOKEN: ${SERVICE_PASSWORD_METAVERIFY}
+  META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v22.0}
+  GOOGLE_ADS_API_VERSION: ${GOOGLE_ADS_API_VERSION:-v21}
+  EVOLUTION_API_URL: http://evolution:8080
+  EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
+  EVOLUTION_WEBHOOK_BASE_URL: http://api:3001
+  REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-true}
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  LOG_JSON: "true"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-leadplatform}
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: ${POSTGRES_DB:-leadplatform}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    shm_size: 256mb
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # noeviction é obrigatório para o BullMQ (filas não podem perder jobs).
+    command: ["redis-server", "--requirepass", "${SERVICE_PASSWORD_REDIS}", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${SERVICE_PASSWORD_REDIS}
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${SERVICE_USER_MINIO}
+      MINIO_ROOT_PASSWORD: ${SERVICE_PASSWORD_MINIO}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  # Conexão WhatsApp por QR Code (não oficial). Sem domínio público:
+  # a API conversa com ela pela rede interna e recebe webhooks em http://api:3001.
+  evolution:
+    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:latest}
+    restart: unless-stopped
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://evolution:8080
+      AUTHENTICATION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-leadplatform}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-leadplatform}?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: lead_platform
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      # Necessário para baixar mídias recebidas (getBase64FromMediaMessage).
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379/6
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      CONFIG_SESSION_PHONE_CLIENT: ${EVOLUTION_SESSION_CLIENT:-Lead Platform}
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      DEL_INSTANCE: "false"
+      LANGUAGE: pt-BR
+      LOG_LEVEL: ERROR,WARN,INFO
+      LOG_BAILEYS: error
+    volumes:
+      - evolution-instances:/evolution/instances
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Executa a cada deploy: migrações, papéis de banco (RLS) e seed. Termina em seguida.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
+    restart: "no"
+    exclude_from_hc: true
+    environment:
+      DATABASE_ADMIN_URL: postgresql://${POSTGRES_USER:-leadplatform}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-leadplatform}
+      APP_DB_PASSWORD: ${SERVICE_PASSWORD_APPDB}
+      SYSTEM_DB_PASSWORD: ${SERVICE_PASSWORD_SYSTEMDB}
+      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+      SUPERADMIN_NAME: ${SUPERADMIN_NAME:-Super Admin}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: api
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      PORT: "3001"
+      # Traefik (Coolify) → web (proxy Next.js) → api: confia apenas em redes privadas.
+      TRUST_PROXY: "loopback, linklocal, uniquelocal"
+    expose:
+      - "3001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      LOG_LEVEL: info
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:3001
+      PUBLIC_API_URL: ${API_PUBLIC_URL}
+      PORT: "3000"
+    expose:
+      - "3000"
+    depends_on:
+      - api
+
+  # Backup diário criptografado do PostgreSQL e dos arquivos para um S3 EXTERNO à VPS.
+  # Sem BACKUP_S3_BUCKET definido, o serviço só registra um aviso.
+  backup:
+    build:
+      context: ./infrastructure/backups
+    restart: unless-stopped
+    exclude_from_hc: true
+    environment:
+      DATABASE_ADMIN_URL: postgresql://${POSTGRES_USER:-leadplatform}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-leadplatform}
+      BACKUP_CRON: ${BACKUP_CRON:-0 4 * * *}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${SERVICE_PASSWORD_64_BACKUP}
+      BACKUP_PREFIX: ${BACKUP_PREFIX:-lead-platform}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      RCLONE_CONFIG_REMOTE_TYPE: s3
+      RCLONE_CONFIG_REMOTE_PROVIDER: ${BACKUP_S3_PROVIDER:-Other}
+      RCLONE_CONFIG_REMOTE_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      RCLONE_CONFIG_REMOTE_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      RCLONE_CONFIG_REMOTE_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY:-}
+      RCLONE_CONFIG_REMOTE_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      RCLONE_CONFIG_MINIO_TYPE: s3
+      RCLONE_CONFIG_MINIO_PROVIDER: Minio
+      RCLONE_CONFIG_MINIO_ENDPOINT: http://minio:9000
+      RCLONE_CONFIG_MINIO_ACCESS_KEY_ID: ${SERVICE_USER_MINIO}
+      RCLONE_CONFIG_MINIO_SECRET_ACCESS_KEY: ${SERVICE_PASSWORD_MINIO}
+      S3_BUCKET: ${S3_BUCKET:-lead-platform}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
+  evolution-instances:

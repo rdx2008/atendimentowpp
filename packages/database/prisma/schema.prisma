@@ -1,0 +1,1072 @@
+// Plataforma SaaS de Leads, WhatsApp e Conversões
+// Multi-tenant por tenant_id + Row Level Security (ver migrations/0002_rls).
+//
+// Convenções:
+// - Tabelas e colunas em snake_case (via @@map/@map).
+// - Valores financeiros em Decimal(14,2), nunca float.
+// - Credenciais sempre criptografadas (AES-256-GCM) nas colunas *_enc.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_ADMIN_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  DISABLED
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MANAGER
+  AGENT
+  VIEWER
+}
+
+enum MemberStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum WebsiteStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum ConsentMode {
+  DISABLED
+  OPTIONAL
+  REQUIRED
+}
+
+enum ConsentStatus {
+  UNKNOWN
+  GRANTED
+  DENIED
+}
+
+enum LeadStatus {
+  NEW
+  IN_PROGRESS
+  QUALIFIED
+  QUOTE_SENT
+  WON
+  LOST
+}
+
+enum QualificationStatus {
+  PENDING
+  QUALIFIED
+  DISQUALIFIED
+}
+
+enum AttributionStatus {
+  CONFIRMED
+  PARTIAL
+  UNKNOWN
+}
+
+enum AttributionType {
+  FIRST_TOUCH
+  LAST_NON_DIRECT
+  CONVERSION_SESSION
+  DECLARED
+  CTWA
+}
+
+enum WhatsAppProviderType {
+  CLOUD_API
+  EVOLUTION
+}
+
+enum ConnectionStatus {
+  PENDING
+  QR_REQUIRED
+  CONNECTING
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  CLOSED
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  AUDIO
+  VIDEO
+  DOCUMENT
+  STICKER
+  LOCATION
+  CONTACT
+  TEMPLATE
+  REACTION
+  UNKNOWN
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  RECEIVED
+}
+
+enum AdPlatform {
+  GOOGLE_ADS
+  META_ADS
+}
+
+enum IntegrationProvider {
+  GA4
+  META_CAPI
+  GOOGLE_ADS_CONVERSIONS
+}
+
+enum IntegrationStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+}
+
+enum EventProcessingStatus {
+  PENDING
+  PROCESSED
+  REJECTED
+  DUPLICATE
+}
+
+enum ConversionStatus {
+  CREATED
+  DISPATCHED
+  PARTIAL
+  COMPLETED
+  FAILED
+  NO_DESTINATION
+}
+
+enum DeliveryState {
+  PENDING
+  SENT
+  ACCEPTED
+  REJECTED
+  FAILED
+  SKIPPED
+}
+
+enum HealthStatus {
+  OK
+  WARNING
+  ERROR
+  NOT_CONFIGURED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+}
+
+enum DsrType {
+  ACCESS
+  DELETION
+  ANONYMIZATION
+}
+
+enum DsrStatus {
+  OPEN
+  DONE
+  REJECTED
+}
+
+enum IdentityType {
+  PHONE
+  WA_ID
+  WA_LID
+  EMAIL
+}
+
+// ============================================================================
+// A. PLANOS, EMPRESAS E USUÁRIOS
+// ============================================================================
+
+/// Planos comerciais (seção 15). Cobrança desativada no MVP; limites já aplicados.
+model Plan {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique
+  name      String
+  /// { maxWebsites, maxWhatsappAccounts, maxUsers, maxEventsPerMonth, maxStorageMb }
+  limits    Json
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  tenants   Tenant[]
+
+  @@map("plans")
+}
+
+model Tenant {
+  id             String       @id @default(uuid()) @db.Uuid
+  name           String
+  legalName      String?      @map("legal_name")
+  documentNumber String?      @map("document_number")
+  status         TenantStatus @default(ACTIVE)
+  logoUrl        String?      @map("logo_url")
+  timezone       String       @default("America/Sao_Paulo")
+  currency       String       @default("BRL") @db.Char(3)
+  planId         String?      @map("plan_id") @db.Uuid
+  /// Sobrescreve limites do plano para esta empresa.
+  limitOverrides Json?        @map("limit_overrides")
+  /// Política de retenção em dias (eventos de rastreamento / mensagens).
+  retentionDays  Int          @default(730) @map("retention_days")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+  suspendedAt    DateTime?    @map("suspended_at")
+
+  plan    Plan?        @relation(fields: [planId], references: [id])
+  members TenantUser[]
+
+  @@map("tenants")
+}
+
+model User {
+  id               String     @id @default(uuid()) @db.Uuid
+  name             String
+  email            String     @unique
+  passwordHash     String     @map("password_hash")
+  status           UserStatus @default(ACTIVE)
+  isSuperAdmin     Boolean    @default(false) @map("is_super_admin")
+  mfaEnabled       Boolean    @default(false) @map("mfa_enabled")
+  mfaSecretEnc     String?    @map("mfa_secret_enc")
+  failedLoginCount Int        @default(0) @map("failed_login_count")
+  lockedUntil      DateTime?  @map("locked_until")
+  lastLoginAt      DateTime?  @map("last_login_at")
+  passwordChangedAt DateTime? @map("password_changed_at")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  memberships   TenantUser[]
+  refreshTokens RefreshToken[]
+
+  @@map("users")
+}
+
+/// Refresh tokens opacos com rotação e detecção de reuso por família.
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  familyId     String    @map("family_id") @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  tenantId     String?   @map("tenant_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  replacedById String?   @map("replaced_by_id") @db.Uuid
+  userAgent    String?   @map("user_agent")
+  ip           String?
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model TenantUser {
+  id        String       @id @default(uuid()) @db.Uuid
+  tenantId  String       @map("tenant_id") @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  role      MemberRole   @default(AGENT)
+  status    MemberStatus @default(ACTIVE)
+  createdAt DateTime     @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("tenant_users")
+}
+
+model Team {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  members TeamMember[]
+
+  @@unique([tenantId, name])
+  @@unique([tenantId, id])
+  @@map("teams")
+}
+
+model TeamMember {
+  id       String @id @default(uuid()) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  teamId   String @map("team_id") @db.Uuid
+  userId   String @map("user_id") @db.Uuid
+
+  team Team @relation(fields: [tenantId, teamId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, teamId, userId])
+  @@map("team_members")
+}
+
+// ============================================================================
+// B. SITES E RASTREAMENTO
+// ============================================================================
+
+model Website {
+  id             String        @id @default(uuid()) @db.Uuid
+  tenantId       String        @map("tenant_id") @db.Uuid
+  name           String
+  domain         String
+  /// Chave pública usada no snippet (data-site-id). Não é segredo.
+  siteKey        String        @unique @map("site_key")
+  /// Domínios aceitos no header Origin. Vazio = apenas `domain` e subdomínios.
+  allowedDomains String[]      @map("allowed_domains")
+  status         WebsiteStatus @default(ACTIVE)
+  timezone       String        @default("America/Sao_Paulo")
+  lastEventAt    DateTime?     @map("last_event_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  deletedAt      DateTime?     @map("deleted_at")
+
+  config TrackingConfig?
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@map("websites")
+}
+
+model TrackingConfig {
+  id                    String      @id @default(uuid()) @db.Uuid
+  tenantId              String      @map("tenant_id") @db.Uuid
+  websiteId             String      @unique @map("website_id") @db.Uuid
+  trackingEnabled       Boolean     @default(true) @map("tracking_enabled")
+  consentMode           ConsentMode @default(OPTIONAL) @map("consent_mode")
+  attributionWindowDays Int         @default(30) @map("attribution_window_days")
+  waRefEnabled          Boolean     @default(true) @map("wa_ref_enabled")
+  waRefTemplate         String      @default("(ref: {code})") @map("wa_ref_template")
+  settingsJson          Json?       @map("settings_json")
+
+  website Website @relation(fields: [tenantId, websiteId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, websiteId])
+  @@map("tracking_configs")
+}
+
+model TrackingVisitor {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  websiteId     String        @map("website_id") @db.Uuid
+  visitorId     String        @map("visitor_id")
+  firstSeenAt   DateTime      @map("first_seen_at")
+  lastSeenAt    DateTime      @map("last_seen_at")
+  consentStatus ConsentStatus @default(UNKNOWN) @map("consent_status")
+  /// Snapshot imutável do primeiro toque (nunca sobrescrito).
+  firstTouch    Json?         @map("first_touch")
+
+  @@unique([tenantId, websiteId, visitorId])
+  @@map("tracking_visitors")
+}
+
+model TrackingSession {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  websiteId   String    @map("website_id") @db.Uuid
+  visitorId   String    @map("visitor_id")
+  sessionId   String    @map("session_id")
+  landingPage String?   @map("landing_page")
+  referrer    String?
+  source      String?
+  medium      String?
+  campaign    String?
+  content     String?
+  term        String?
+  gclid       String?
+  gbraid      String?
+  wbraid      String?
+  fbclid      String?
+  fbp         String?
+  fbc         String?
+  gaClientId  String?   @map("ga_client_id")
+  userAgent   String?   @map("user_agent")
+  startedAt   DateTime  @map("started_at")
+  endedAt     DateTime? @map("ended_at")
+
+  @@unique([tenantId, sessionId])
+  @@index([tenantId, websiteId, startedAt])
+  @@index([tenantId, visitorId])
+  @@map("tracking_sessions")
+}
+
+model TrackingEvent {
+  id               String                @id @default(uuid()) @db.Uuid
+  tenantId         String                @map("tenant_id") @db.Uuid
+  websiteId        String                @map("website_id") @db.Uuid
+  visitorId        String                @map("visitor_id")
+  sessionId        String                @map("session_id")
+  leadId           String?               @map("lead_id") @db.Uuid
+  eventName        String                @map("event_name")
+  eventId          String                @map("event_id")
+  eventTimestamp   DateTime              @map("event_timestamp")
+  receivedAt       DateTime              @default(now()) @map("received_at")
+  url              String?
+  payloadJson      Json                  @map("payload_json")
+  processingStatus EventProcessingStatus @default(PENDING) @map("processing_status")
+  rejectionReason  String?               @map("rejection_reason")
+
+  @@unique([tenantId, eventId])
+  @@index([tenantId, websiteId, eventTimestamp])
+  @@index([tenantId, eventName, eventTimestamp])
+  @@map("tracking_events")
+}
+
+/// Correlação clique -> mensagem (seção 5.3). Código curto, sem PII, com validade.
+model JourneyToken {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  websiteId         String    @map("website_id") @db.Uuid
+  code              String
+  visitorId         String    @map("visitor_id")
+  sessionId         String    @map("session_id")
+  trackingEventId   String?   @map("tracking_event_id")
+  targetPhone       String?   @map("target_phone")
+  landingPage       String?   @map("landing_page")
+  firstTouch        Json?     @map("first_touch")
+  lastTouch         Json?     @map("last_touch")
+  sessionTouch      Json?     @map("session_touch")
+  browserIds        Json?     @map("browser_ids")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  expiresAt         DateTime  @map("expires_at")
+  matchedAt         DateTime? @map("matched_at")
+  matchedLeadId     String?   @map("matched_lead_id") @db.Uuid
+  matchedMessageId  String?   @map("matched_message_id") @db.Uuid
+
+  @@unique([tenantId, code])
+  @@index([tenantId, targetPhone, createdAt])
+  @@map("journey_tokens")
+}
+
+model LeadAttribution {
+  id              String            @id @default(uuid()) @db.Uuid
+  tenantId        String            @map("tenant_id") @db.Uuid
+  leadId          String            @map("lead_id") @db.Uuid
+  sessionId       String?           @map("session_id")
+  journeyTokenId  String?           @map("journey_token_id") @db.Uuid
+  attributionType AttributionType   @map("attribution_type")
+  confidence      AttributionStatus @default(UNKNOWN)
+  source          String?
+  medium          String?
+  campaign        String?
+  adGroup         String?           @map("ad_group")
+  keyword         String?
+  content         String?
+  gclid           String?
+  gbraid          String?
+  wbraid          String?
+  fbclid          String?
+  fbc             String?
+  fbp             String?
+  gaClientId      String?           @map("ga_client_id")
+  ctwaClid        String?           @map("ctwa_clid")
+  adSourceId      String?           @map("ad_source_id")
+  adSourceUrl     String?           @map("ad_source_url")
+  landingPage     String?           @map("landing_page")
+  capturedAt      DateTime          @map("captured_at")
+  createdAt       DateTime          @default(now()) @map("created_at")
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  /// Um registro por tipo: histórico original nunca é sobrescrito.
+  @@unique([tenantId, leadId, attributionType])
+  @@index([tenantId, campaign])
+  @@map("lead_attributions")
+}
+
+// ============================================================================
+// C. CONTATOS E LEADS
+// ============================================================================
+
+model Contact {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  name          String?
+  /// Telefone canônico E.164 sem "+", com nono dígito BR.
+  phone         String?
+  email         String?
+  companyName   String?       @map("company_name")
+  consentStatus ConsentStatus @default(UNKNOWN) @map("consent_status")
+  anonymizedAt  DateTime?     @map("anonymized_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+  deletedAt     DateTime?     @map("deleted_at")
+
+  identities ContactIdentity[]
+  leads      Lead[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, phone])
+  @@index([tenantId, email])
+  @@map("contacts")
+}
+
+/// Identidades alternativas (wa_id sem nono dígito, LID do WhatsApp, e-mail).
+model ContactIdentity {
+  id        String       @id @default(uuid()) @db.Uuid
+  tenantId  String       @map("tenant_id") @db.Uuid
+  contactId String       @map("contact_id") @db.Uuid
+  type      IdentityType
+  value     String
+  createdAt DateTime     @default(now()) @map("created_at")
+
+  contact Contact @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, type, value])
+  @@map("contact_identities")
+}
+
+model Lead {
+  id                  String              @id @default(uuid()) @db.Uuid
+  tenantId            String              @map("tenant_id") @db.Uuid
+  contactId           String              @map("contact_id") @db.Uuid
+  websiteId           String?             @map("website_id") @db.Uuid
+  whatsappAccountId   String?             @map("whatsapp_account_id") @db.Uuid
+  assignedUserId      String?             @map("assigned_user_id") @db.Uuid
+  assignedTeamId      String?             @map("assigned_team_id") @db.Uuid
+  status              LeadStatus          @default(NEW)
+  qualificationStatus QualificationStatus @default(PENDING) @map("qualification_status")
+  attributionStatus   AttributionStatus   @default(UNKNOWN) @map("attribution_status")
+  declaredSource      String?             @map("declared_source")
+  estimatedValue      Decimal?            @map("estimated_value") @db.Decimal(14, 2)
+  saleValue           Decimal?            @map("sale_value") @db.Decimal(14, 2)
+  currency            String              @default("BRL") @db.Char(3)
+  lostReason          String?             @map("lost_reason")
+  /// Primeira mensagem efetivamente recebida (definição "conversa iniciada").
+  firstMessageAt      DateTime?           @map("first_message_at")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+  closedAt            DateTime?           @map("closed_at")
+  deletedAt           DateTime?           @map("deleted_at")
+
+  contact       Contact             @relation(fields: [tenantId, contactId], references: [tenantId, id])
+  attributions  LeadAttribution[]
+  statusHistory LeadStatusHistory[]
+  notes         LeadNote[]
+  quotes        Quote[]
+  conversions   ConversionEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, contactId])
+  @@index([tenantId, assignedUserId])
+  @@map("leads")
+}
+
+model LeadStatusHistory {
+  id             String     @id @default(uuid()) @db.Uuid
+  tenantId       String     @map("tenant_id") @db.Uuid
+  leadId         String     @map("lead_id") @db.Uuid
+  previousStatus LeadStatus? @map("previous_status")
+  newStatus      LeadStatus @map("new_status")
+  changedBy      String?    @map("changed_by") @db.Uuid
+  changedAt      DateTime   @default(now()) @map("changed_at")
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, leadId])
+  @@map("lead_status_history")
+}
+
+model LeadNote {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  leadId    String   @map("lead_id") @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, leadId])
+  @@map("lead_notes")
+}
+
+/// Orçamentos (etapa "Envio de orçamento" do funil).
+model Quote {
+  id          String      @id @default(uuid()) @db.Uuid
+  tenantId    String      @map("tenant_id") @db.Uuid
+  leadId      String      @map("lead_id") @db.Uuid
+  amount      Decimal     @db.Decimal(14, 2)
+  currency    String      @default("BRL") @db.Char(3)
+  description String?
+  status      QuoteStatus @default(DRAFT)
+  createdBy   String?     @map("created_by") @db.Uuid
+  sentAt      DateTime?   @map("sent_at")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, leadId])
+  @@map("quotes")
+}
+
+// ============================================================================
+// D. WHATSAPP E ATENDIMENTO
+// ============================================================================
+
+model WhatsAppAccount {
+  id                String               @id @default(uuid()) @db.Uuid
+  tenantId          String               @map("tenant_id") @db.Uuid
+  name              String
+  provider          WhatsAppProviderType
+  phoneNumber       String?              @map("phone_number")
+  /// Cloud API: ID do número (roteamento do webhook). Único globalmente.
+  phoneNumberId     String?              @unique @map("phone_number_id")
+  businessAccountId String?              @map("business_account_id")
+  /// Evolution API: nome da instância. Único globalmente.
+  instanceName      String?              @unique @map("instance_name")
+  /// Token do caminho do webhook da Evolution (segredo por conta).
+  webhookToken      String?              @unique @map("webhook_token")
+  credentialsEnc    String?              @map("credentials_enc")
+  connectionStatus  ConnectionStatus     @default(PENDING) @map("connection_status")
+  statusReason      String?              @map("status_reason")
+  settingsJson      Json?                @map("settings_json")
+  lastConnectedAt   DateTime?            @map("last_connected_at")
+  lastEventAt       DateTime?            @map("last_event_at")
+  createdAt         DateTime             @default(now()) @map("created_at")
+  deletedAt         DateTime?            @map("deleted_at")
+
+  conversations Conversation[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@map("whatsapp_accounts")
+}
+
+model Conversation {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  whatsappAccountId String             @map("whatsapp_account_id") @db.Uuid
+  contactId         String             @map("contact_id") @db.Uuid
+  leadId            String?            @map("lead_id") @db.Uuid
+  assignedUserId    String?            @map("assigned_user_id") @db.Uuid
+  assignedTeamId    String?            @map("assigned_team_id") @db.Uuid
+  status            ConversationStatus @default(OPEN)
+  unreadCount       Int                @default(0) @map("unread_count")
+  lastMessageAt     DateTime?          @map("last_message_at")
+  lastInboundAt     DateTime?          @map("last_inbound_at")
+  lastMessagePreview String?           @map("last_message_preview")
+  /// Cloud API: fim da janela de 24h de atendimento.
+  windowExpiresAt   DateTime?          @map("window_expires_at")
+  firstResponseAt   DateTime?          @map("first_response_at")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  closedAt          DateTime?          @map("closed_at")
+
+  whatsappAccount WhatsAppAccount          @relation(fields: [tenantId, whatsappAccountId], references: [tenantId, id])
+  messages        Message[]
+  assignments     ConversationAssignment[]
+  events          ConversationEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, lastMessageAt])
+  @@index([tenantId, assignedUserId])
+  @@index([tenantId, contactId])
+  @@map("conversations")
+}
+
+model Message {
+  id                String           @id @default(uuid()) @db.Uuid
+  tenantId          String           @map("tenant_id") @db.Uuid
+  conversationId    String           @map("conversation_id") @db.Uuid
+  whatsappAccountId String           @map("whatsapp_account_id") @db.Uuid
+  providerMessageId String?          @map("provider_message_id")
+  direction         MessageDirection
+  messageType       MessageType      @map("message_type")
+  content           String?
+  mediaStorageKey   String?          @map("media_storage_key")
+  mediaMimeType     String?          @map("media_mime_type")
+  mediaFileName     String?          @map("media_file_name")
+  /// Referência do provedor para baixar a mídia (ID da Cloud API / key da Evolution).
+  mediaProviderRef  String?          @map("media_provider_ref")
+  deliveryStatus    DeliveryStatus   @default(PENDING) @map("delivery_status")
+  errorMessage      String?          @map("error_message")
+  sentByUserId      String?          @map("sent_by_user_id") @db.Uuid
+  /// Mensagem enviada pelo celular (fora da plataforma).
+  sentFromDevice    Boolean          @default(false) @map("sent_from_device")
+  metadataJson      Json?            @map("metadata_json")
+  sentAt            DateTime?        @map("sent_at")
+  receivedAt        DateTime?        @map("received_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  /// Deduplicação de mensagens (webhooks reenviados).
+  @@unique([tenantId, whatsappAccountId, providerMessageId])
+  @@index([tenantId, conversationId, createdAt])
+  @@map("messages")
+}
+
+model ConversationAssignment {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  conversationId String    @map("conversation_id") @db.Uuid
+  userId         String?   @map("user_id") @db.Uuid
+  teamId         String?   @map("team_id") @db.Uuid
+  assignedBy     String?   @map("assigned_by") @db.Uuid
+  assignedAt     DateTime  @default(now()) @map("assigned_at")
+  endedAt        DateTime? @map("ended_at")
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, conversationId])
+  @@map("conversation_assignments")
+}
+
+model ConversationEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  eventType      String   @map("event_type")
+  metadataJson   Json?    @map("metadata_json")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, conversationId])
+  @@map("conversation_events")
+}
+
+model QuickReply {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  shortcut  String
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([tenantId, shortcut])
+  @@map("quick_replies")
+}
+
+/// Templates aprovados (Cloud API), sincronizados da Meta.
+model MessageTemplate {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  whatsappAccountId String   @map("whatsapp_account_id") @db.Uuid
+  name              String
+  language          String
+  category          String?
+  status            String
+  componentsJson    Json?    @map("components_json")
+  syncedAt          DateTime @default(now()) @map("synced_at")
+
+  @@unique([tenantId, whatsappAccountId, name, language])
+  @@map("message_templates")
+}
+
+/// Caixa de entrada bruta de webhooks: resposta rápida, reprocessamento e idempotência.
+/// Tabela de sistema (sem RLS): acessada apenas pelo papel app_system.
+model WebhookInbox {
+  id          String        @id @default(uuid()) @db.Uuid
+  provider    String
+  tenantId    String?       @map("tenant_id") @db.Uuid
+  accountId   String?       @map("account_id") @db.Uuid
+  eventType   String?       @map("event_type")
+  dedupKey    String?       @unique @map("dedup_key")
+  payload     Json
+  status      WebhookStatus @default(RECEIVED)
+  error       String?
+  attempts    Int           @default(0)
+  receivedAt  DateTime      @default(now()) @map("received_at")
+  processedAt DateTime?     @map("processed_at")
+
+  @@index([status, receivedAt])
+  @@index([tenantId, receivedAt])
+  @@map("webhook_inbox")
+}
+
+// ============================================================================
+// E. INTEGRAÇÕES E ANÚNCIOS
+// ============================================================================
+
+model AdAccount {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  platform           AdPlatform
+  externalAccountId  String           @map("external_account_id")
+  accountName        String?          @map("account_name")
+  currency           String           @default("BRL") @db.Char(3)
+  credentialsEnc     String?          @map("credentials_enc")
+  connectionStatus   ConnectionStatus @default(PENDING) @map("connection_status")
+  statusReason       String?          @map("status_reason")
+  lastSyncAt         DateTime?        @map("last_sync_at")
+  createdAt          DateTime         @default(now()) @map("created_at")
+
+  campaigns Campaign[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, platform, externalAccountId])
+  @@map("ad_accounts")
+}
+
+model Campaign {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  adAccountId        String    @map("ad_account_id") @db.Uuid
+  externalCampaignId String    @map("external_campaign_id")
+  name               String
+  status             String?
+  objective          String?
+  syncedAt           DateTime  @default(now()) @map("synced_at")
+
+  adAccount AdAccount             @relation(fields: [tenantId, adAccountId], references: [tenantId, id], onDelete: Cascade)
+  metrics   CampaignMetricDaily[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, adAccountId, externalCampaignId])
+  @@index([tenantId, name])
+  @@map("campaigns")
+}
+
+/// Investimento diário por campanha (necessário para CPL, CPA e ROAS).
+model CampaignMetricDaily {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  campaignId  String   @map("campaign_id") @db.Uuid
+  date        DateTime @db.Date
+  spend       Decimal  @default(0) @db.Decimal(14, 2)
+  currency    String   @default("BRL") @db.Char(3)
+  impressions BigInt   @default(0)
+  clicks      BigInt   @default(0)
+  platformConversions Decimal @default(0) @map("platform_conversions") @db.Decimal(14, 2)
+  syncedAt    DateTime @default(now()) @map("synced_at")
+
+  campaign Campaign @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, campaignId, date])
+  @@index([tenantId, date])
+  @@map("campaign_metrics_daily")
+}
+
+model IntegrationConfig {
+  id             String              @id @default(uuid()) @db.Uuid
+  tenantId       String              @map("tenant_id") @db.Uuid
+  provider       IntegrationProvider
+  name           String
+  configJson     Json                @map("config_json")
+  credentialsEnc String?             @map("credentials_enc")
+  status         IntegrationStatus   @default(ACTIVE)
+  statusReason   String?             @map("status_reason")
+  lastSyncAt     DateTime?           @map("last_sync_at")
+  lastSuccessAt  DateTime?           @map("last_success_at")
+  createdAt      DateTime            @default(now()) @map("created_at")
+
+  mappings ConversionMapping[]
+
+  @@unique([tenantId, id])
+  @@map("integration_configs")
+}
+
+/// Qual evento interno vai para qual destino, com qual nome/ação de conversão.
+model ConversionMapping {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  integrationId String   @map("integration_id") @db.Uuid
+  internalEvent String   @map("internal_event")
+  externalName  String   @map("external_name")
+  enabled       Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  integration IntegrationConfig @relation(fields: [tenantId, integrationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, integrationId, internalEvent])
+  @@map("conversion_mappings")
+}
+
+model IntegrationLog {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  /// whatsapp_account | ad_account | integration_config
+  integrationType  String   @map("integration_type")
+  integrationId    String?  @map("integration_id") @db.Uuid
+  operation        String
+  requestReference String?  @map("request_reference")
+  responseStatus   Int?     @map("response_status")
+  errorMessage     String?  @map("error_message")
+  durationMs       Int?     @map("duration_ms")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, integrationType, createdAt])
+  @@map("integration_logs")
+}
+
+// ============================================================================
+// F. EVENTOS E CONVERSÕES
+// ============================================================================
+
+model ConversionEvent {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  leadId          String           @map("lead_id") @db.Uuid
+  eventName       String           @map("event_name")
+  /// Identidade do evento para deduplicação; preservada em reenvios.
+  eventId         String           @map("event_id")
+  conversionValue Decimal?         @map("conversion_value") @db.Decimal(14, 2)
+  currency        String           @default("BRL") @db.Char(3)
+  occurredAt      DateTime         @map("occurred_at")
+  attributionId   String?          @map("attribution_id") @db.Uuid
+  status          ConversionStatus @default(CREATED)
+  createdBy       String?          @map("created_by") @db.Uuid
+  createdAt       DateTime         @default(now()) @map("created_at")
+
+  lead       Lead                   @relation(fields: [tenantId, leadId], references: [tenantId, id])
+  deliveries ConversionDelivery[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, eventId])
+  @@index([tenantId, eventName, occurredAt])
+  @@map("conversion_events")
+}
+
+model ConversionDelivery {
+  id                   String        @id @default(uuid()) @db.Uuid
+  tenantId             String        @map("tenant_id") @db.Uuid
+  conversionEventId    String        @map("conversion_event_id") @db.Uuid
+  integrationId        String        @map("integration_id") @db.Uuid
+  platform             IntegrationProvider
+  destinationAccountId String?       @map("destination_account_id")
+  externalName         String?       @map("external_name")
+  externalEventId      String?       @map("external_event_id")
+  deliveryStatus       DeliveryState @default(PENDING) @map("delivery_status")
+  skipReason           String?       @map("skip_reason")
+  attemptCount         Int           @default(0) @map("attempt_count")
+  lastAttemptAt        DateTime?     @map("last_attempt_at")
+  responseJson         Json?         @map("response_json")
+  createdAt            DateTime      @default(now()) @map("created_at")
+
+  conversionEvent ConversionEvent @relation(fields: [tenantId, conversionEventId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, conversionEventId, integrationId])
+  @@index([tenantId, deliveryStatus])
+  @@map("conversion_deliveries")
+}
+
+model TagHealthCheck {
+  id              String       @id @default(uuid()) @db.Uuid
+  tenantId        String       @map("tenant_id") @db.Uuid
+  websiteId       String?      @map("website_id") @db.Uuid
+  integrationType String       @map("integration_type")
+  integrationId   String?      @map("integration_id") @db.Uuid
+  checkType       String       @map("check_type")
+  status          HealthStatus
+  message         String?
+  detailsJson     Json?        @map("details_json")
+  checkedAt       DateTime     @default(now()) @map("checked_at")
+
+  @@index([tenantId, checkedAt])
+  @@index([tenantId, websiteId, checkType, checkedAt])
+  @@map("tag_health_checks")
+}
+
+/// Append-only: UPDATE/DELETE revogados para os papéis da aplicação.
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String?  @map("tenant_id") @db.Uuid
+  userId       String?  @map("user_id") @db.Uuid
+  action       String
+  entityType   String?  @map("entity_type")
+  entityId     String?  @map("entity_id")
+  ip           String?
+  metadataJson Json?    @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// G. LGPD E USO
+// ============================================================================
+
+model ConsentRecord {
+  id         String        @id @default(uuid()) @db.Uuid
+  tenantId   String        @map("tenant_id") @db.Uuid
+  contactId  String?       @map("contact_id") @db.Uuid
+  visitorId  String?       @map("visitor_id")
+  websiteId  String?       @map("website_id") @db.Uuid
+  purpose    String
+  status     ConsentStatus
+  source     String
+  recordedAt DateTime      @default(now()) @map("recorded_at")
+
+  @@index([tenantId, contactId])
+  @@index([tenantId, visitorId])
+  @@map("consent_records")
+}
+
+model DataSubjectRequest {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  contactId   String    @map("contact_id") @db.Uuid
+  type        DsrType
+  status      DsrStatus @default(OPEN)
+  notes       String?
+  requestedBy String?   @map("requested_by") @db.Uuid
+  resolvedAt  DateTime? @map("resolved_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([tenantId, status])
+  @@map("data_subject_requests")
+}
+
+/// Histórico de utilização por período (base para limites e cobrança futura).
+model UsageRecord {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  metric    String
+  /// YYYY-MM
+  period    String
+  value     BigInt   @default(0)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([tenantId, metric, period])
+  @@map("usage_records")
+}

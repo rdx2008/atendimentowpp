@@ -1,0 +1,17 @@
+{
+  "name": "@lead/tracker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@lead/shared": "workspace:*",
+    "esbuild": "^0.25.4",
+    "happy-dom": "^17.4.7",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

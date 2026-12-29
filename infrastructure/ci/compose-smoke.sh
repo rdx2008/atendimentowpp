@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Sobe o docker-compose.yml de produção (o mesmo que o Coolify usa) e confere se a
+# stack fica saudável: migrações + RLS + seed, API, worker, painel, Evolution e login.
+# Os valores SERVICE_* simulam o que o Coolify gera no primeiro deploy.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+rand() { head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
+ADMIN_EMAIL=smoke@example.com
+ADMIN_PASSWORD=$(rand 32)
+
+cat > .env.smoke <<EOF
+SERVICE_URL_WEB=http://localhost:3000
+SERVICE_URL_API=http://localhost:3001
+SERVICE_PASSWORD_POSTGRES=$(rand 32)
+SERVICE_PASSWORD_APPDB=$(rand 32)
+SERVICE_PASSWORD_SYSTEMDB=$(rand 32)
+SERVICE_PASSWORD_REDIS=$(rand 32)
+SERVICE_PASSWORD_64_JWT=$(rand 64)
+SERVICE_PASSWORD_64_ENCRYPTION=$(rand 64)
+SERVICE_PASSWORD_64_EVOLUTION=$(rand 64)
+SERVICE_PASSWORD_64_BACKUP=$(rand 64)
+SERVICE_PASSWORD_METAVERIFY=$(rand 32)
+SERVICE_USER_MINIO=$(rand 16)
+SERVICE_PASSWORD_MINIO=$(rand 32)
+SERVICE_PASSWORD_SUPERADMIN=$ADMIN_PASSWORD
+SUPERADMIN_EMAIL=$ADMIN_EMAIL
+EOF
+
+# exclude_from_hc é uma chave do Coolify; o docker compose puro não a aceita.
+grep -v 'exclude_from_hc' docker-compose.yml > docker-compose.smoke.yml
+DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml)
+
+cleanup() {
+  status=$?
+  if [ $status -ne 0 ]; then
+    echo "::group::Logs dos serviços"
+    "${DC[@]}" ps -a || true
+    "${DC[@]}" logs --no-color --tail=150 || true
+    echo "::endgroup::"
+  fi
+  "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  rm -f .env.smoke docker-compose.smoke.yml
+  exit $status
+}
+trap cleanup EXIT
+
+"${DC[@]}" config --quiet
+"${DC[@]}" build
+"${DC[@]}" up -d
+
+health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$("${DC[@]}" ps -aq "$1")" 2>/dev/null || echo missing; }
+
+echo "Aguardando a stack ficar saudável..."
+for i in $(seq 1 90); do
+  migrate_state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$("${DC[@]}" ps -aq migrate)" 2>/dev/null || echo "missing 0")
+  if [[ "$migrate_state" == exited* && "$migrate_state" != "exited 0" ]]; then
+    echo "migrate falhou: $migrate_state"; exit 1
+  fi
+  api=$(health api); worker=$(health worker); web=$(health web)
+  echo "[$i] migrate=$migrate_state api=$api worker=$worker web=$web"
+  if [ "$api" = healthy ] && [ "$worker" = healthy ] && [ "$web" = healthy ]; then break; fi
+  if [ "$i" = 90 ]; then echo "Tempo esgotado"; exit 1; fi
+  sleep 5
+done
+
+node_in() { "${DC[@]}" exec -T "$1" node -e "$2"; }
+
+echo "Health da API:"
+node_in web "fetch('http://api:3001/api/v1/health').then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)})"
+
+echo "Login do Super Admin pelo proxy do painel:"
+node_in web "fetch('http://127.0.0.1:3000/api/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'$ADMIN_EMAIL',password:'$ADMIN_PASSWORD'})}).then(async r=>{const t=await r.text();console.log(r.status,t.replace(/\"accessToken\":\"[^\"]+\"/,'\"accessToken\":\"***\"'));process.exit(r.ok&&t.includes('accessToken')?0:1)})"
+
+echo "Tracker publicado:"
+node_in web "fetch('http://api:3001/tracker.min.js').then(r=>{console.log(r.status,r.headers.get('content-type'));process.exit(r.ok?0:1)})"
+
+echo "Evolution API respondendo na rede interna:"
+for i in $(seq 1 30); do
+  if node_in web "fetch('http://evolution:8080/').then(r=>{console.log(r.status);process.exit(r.status<500?0:1)}).catch(()=>process.exit(1))"; then break; fi
+  if [ "$i" = 30 ]; then echo "Evolution não respondeu"; exit 1; fi
+  sleep 5
+done
+
+echo "Stack saudável."

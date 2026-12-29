@@ -15,8 +15,8 @@
     "dev:worker": "pnpm --filter @lead/worker dev",
     "dev:web": "pnpm --filter @lead/web dev",
     "db:migrate": "pnpm --filter @lead/database migrate:deploy",
-    "db:setup": "pnpm --filter @lead/database setup",
-    "db:seed": "pnpm --filter @lead/database seed"
+    "db:setup": "pnpm --filter @lead/database run setup-roles",
+    "db:seed": "pnpm --filter @lead/database run seed"
   },
   "devDependencies": {
     "typescript": "^5.8.3",

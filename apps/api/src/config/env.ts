@@ -8,8 +8,9 @@ const bool = z
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(3001),
-  APP_URL: z.string().url(),
-  API_PUBLIC_URL: z.string().url(),
+  // Sem barra final: os valores são comparados com o header Origin (CORS/Socket.IO).
+  APP_URL: z.string().url().transform(noTrailingSlash),
+  API_PUBLIC_URL: z.string().url().transform(noTrailingSlash),
   /** Hosts adicionais permitidos no CORS do painel (separados por vírgula). */
   CORS_EXTRA_ORIGINS: z.string().optional(),
   DATABASE_URL: z.string().min(1),
@@ -24,10 +25,11 @@ const schema = z.object({
     .string()
     .optional()
     .transform((v) => v !== 'false'),
+  /** Vazio = automático: cookie Secure quando APP_URL é https (domínio sslip.io do Coolify é http). */
   COOKIE_SECURE: z
     .string()
     .optional()
-    .transform((v) => v !== 'false'),
+    .transform((v) => (v === 'true' ? true : v === 'false' ? false : undefined)),
   /**
    * Proxies confiáveis para obter o IP real do cliente (express "trust proxy").
    * Padrão: redes privadas (Traefik do Coolify + proxy do Next.js na rede Docker).
@@ -60,7 +62,11 @@ const schema = z.object({
   LOG_JSON: bool,
 });
 
-export type Env = z.infer<typeof schema>;
+function noTrailingSlash(v: string) {
+  return v.replace(/\/+$/, '');
+}
+
+export type Env = Omit<z.infer<typeof schema>, 'COOKIE_SECURE'> & { COOKIE_SECURE: boolean };
 
 let cached: Env | null = null;
 
@@ -72,7 +78,8 @@ export function loadEnv(): Env {
     // Falha cedo e com mensagem clara (comum ao configurar variáveis no Coolify).
     throw new Error(`Configuração inválida da API:\n${issues}`);
   }
-  cached = parsed.data;
+  const data = parsed.data;
+  cached = { ...data, COOKIE_SECURE: data.COOKIE_SECURE ?? data.APP_URL.startsWith('https://') };
   return cached;
 }
 

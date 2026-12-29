@@ -1,18 +1,22 @@
 # =============================================================================
 # Lead Platform — stack de produção para o Coolify (Build Pack: Docker Compose)
 #
-# - Variáveis SERVICE_PASSWORD_* / SERVICE_USER_* são geradas e guardadas pelo
-#   próprio Coolify na primeira implantação (mesmo valor em todos os serviços).
-# - Defina no Coolify: APP_URL, API_PUBLIC_URL, SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD
-#   e os domínios dos serviços `web` (porta 3000) e `api` (porta 3001).
+# Implantação sem configuração manual:
+# - SERVICE_PASSWORD_* / SERVICE_USER_* são senhas geradas e guardadas pelo Coolify
+#   no primeiro deploy (o mesmo valor em todos os serviços).
+# - SERVICE_URL_WEB_3000 / SERVICE_URL_API_3001 fazem o Coolify gerar os domínios de
+#   `web` e `api` (sslip.io ou o domínio curinga do servidor). Para usar seu domínio,
+#   troque-o em Domains: as URLs abaixo acompanham a mudança no próximo deploy.
+# - Única variável obrigatória: SUPERADMIN_EMAIL (o Coolify bloqueia o deploy até ser
+#   preenchida). A senha inicial do Super Admin é gerada em SERVICE_PASSWORD_SUPERADMIN.
 # - postgres, redis, minio e evolution NÃO recebem domínio: ficam só na rede interna.
 # Guia completo: docs/deployment/COOLIFY.md
 # =============================================================================
 
 x-app-env: &app-env
   NODE_ENV: production
-  APP_URL: ${APP_URL}
-  API_PUBLIC_URL: ${API_PUBLIC_URL}
+  APP_URL: ${SERVICE_URL_WEB}
+  API_PUBLIC_URL: ${SERVICE_URL_API}
   DATABASE_URL: postgresql://app_user:${SERVICE_PASSWORD_APPDB}@postgres:5432/${POSTGRES_DB:-leadplatform}?connection_limit=10
   DATABASE_SYSTEM_URL: postgresql://app_system:${SERVICE_PASSWORD_SYSTEMDB}@postgres:5432/${POSTGRES_DB:-leadplatform}?connection_limit=5
   REDIS_URL: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379/0
@@ -137,8 +141,9 @@ services:
       DATABASE_ADMIN_URL: postgresql://${POSTGRES_USER:-leadplatform}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-leadplatform}
       APP_DB_PASSWORD: ${SERVICE_PASSWORD_APPDB}
       SYSTEM_DB_PASSWORD: ${SERVICE_PASSWORD_SYSTEMDB}
-      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-}
-      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+      SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:?}
+      # Senha inicial gerada pelo Coolify (aba Environment Variables). Troque após o 1º login.
+      SUPERADMIN_PASSWORD: ${SERVICE_PASSWORD_SUPERADMIN}
       SUPERADMIN_NAME: ${SUPERADMIN_NAME:-Super Admin}
     depends_on:
       postgres:
@@ -152,6 +157,8 @@ services:
     restart: unless-stopped
     environment:
       <<: *app-env
+      # Domínio público gerado pelo Coolify, roteado para a porta 3001.
+      SERVICE_URL_API_3001: ""
       PORT: "3001"
       # Traefik (Coolify) → web (proxy Next.js) → api: confia apenas em redes privadas.
       TRUST_PROXY: "loopback, linklocal, uniquelocal"
@@ -187,8 +194,10 @@ services:
       target: web
     restart: unless-stopped
     environment:
+      # Domínio público gerado pelo Coolify, roteado para a porta 3000.
+      SERVICE_URL_WEB_3000: ""
       API_INTERNAL_URL: http://api:3001
-      PUBLIC_API_URL: ${API_PUBLIC_URL}
+      PUBLIC_API_URL: ${SERVICE_URL_API}
       PORT: "3000"
     expose:
       - "3000"

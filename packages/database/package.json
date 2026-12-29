@@ -10,7 +10,7 @@
     "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
     "migrate:deploy": "prisma migrate deploy",
     "migrate:diff": "prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script",
-    "setup": "node dist/scripts/setup-roles.js",
+    "setup-roles": "node dist/scripts/setup-roles.js",
     "seed": "node dist/scripts/seed.js",
     "test": "vitest run --passWithNoTests"
   },

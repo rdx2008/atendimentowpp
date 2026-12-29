@@ -41,6 +41,8 @@ Monólito modular (NestJS) + worker separado com o mesmo código, frontend Next.
 `WhatsAppProvider` (`packages/integrations/src/whatsapp/types.ts`) é o contrato da seção 6.1. O atendimento só conhece essa interface:
 
 - **Cloud API (oficial):** webhooks assinados (`X-Hub-Signature-256`), templates, janela de 24h.
+- **Etiquetas de lead:** etiquetas com nome e cor por empresa, filtro na lista de leads e exibição no funil.
+- **Marca e domínio próprio:** logo e cor por empresa; domínio próprio opcional do painel, com verificação automática.
 - **Evolution API (QR Code):** instância por número, QR Code em tempo real via Socket.IO, instância da Evolution já existente (EVOLUTION_API_URL), webhooks com token secreto por número. *Não oficial: veja os riscos na análise.*
 
 ### Segurança multiempresa

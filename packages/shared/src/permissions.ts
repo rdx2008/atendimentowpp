@@ -12,6 +12,8 @@ export const PERMISSIONS = {
   'conversations.own': ['OWNER', 'ADMIN', 'MANAGER', 'AGENT'],
   'conversations.assign': ['OWNER', 'ADMIN', 'MANAGER'],
   'leads.write': ['OWNER', 'ADMIN', 'MANAGER', 'AGENT'],
+  /** Criar, editar e excluir etiquetas (aplicar etiqueta em lead usa leads.write). */
+  'tags.manage': ['OWNER', 'ADMIN', 'MANAGER'],
   'leads.read': ['OWNER', 'ADMIN', 'MANAGER', 'AGENT', 'VIEWER'],
   'reports.read': ['OWNER', 'ADMIN', 'MANAGER', 'VIEWER'],
   'data.export': ['OWNER', 'ADMIN'],

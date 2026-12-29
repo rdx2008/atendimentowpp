@@ -9,9 +9,11 @@ import { api, errorMessage } from '@/lib/api';
 import { useAuth, useRealtime } from '@/lib/auth';
 import { formatDate, formatTime } from '@/lib/format';
 import { CONVERSATION_STATUS_LABELS, PROVIDER_LABELS } from '@/lib/labels';
-import type { Conversation, Member, Message } from '@/lib/types';
+import type { Conversation, LeadDetail, Member, Message } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { AttributionBadge, LeadStatusBadge } from '@/components/status';
+import { TagList } from '@/components/tags/tag-badge';
+import { TagPicker } from '@/components/tags/tag-picker';
 import { Badge, Button, Dialog, Field, PageLoader, Select, Spinner } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
 import { Composer } from './composer';
@@ -109,6 +111,34 @@ function TransferDialog({ open, onClose, conversation, members, onDone }: { open
 }
 
 const PAGE = 50;
+
+/** Etiquetas do lead vinculado à conversa (usa o mesmo cache da página do lead). */
+function ConversationLeadTags({ leadId }: { leadId: string }) {
+  const { can } = useAuth();
+  const { data: lead, mutate } = useSWR<LeadDetail>(can('leads.read') ? `/leads/${leadId}` : null);
+  useRealtime<Partial<LeadDetail> & { id?: string }>(REALTIME_EVENTS.LEAD_UPDATED, (l) => {
+    if (l?.id !== leadId) return;
+    const partial = Object.keys(l).every((k) => k === 'id' || k === 'tags');
+    if (partial) void mutate((prev) => (prev ? { ...prev, ...l } : prev), { revalidate: false });
+    else void mutate();
+  });
+  if (!lead) return null;
+  const tags = lead.tags ?? [];
+  if (!tags.length && !can('leads.write')) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      <TagList tags={tags} max={6} />
+      {can('leads.write') && (
+        <TagPicker
+          leadId={leadId}
+          value={tags}
+          className="h-6 px-2 text-[11px]"
+          onSaved={(next) => void mutate((prev) => (prev ? { ...prev, tags: next } : prev), { revalidate: false })}
+        />
+      )}
+    </div>
+  );
+}
 
 export function ConversationPanel({ conversationId, onBack, onChanged }: { conversationId: string; onBack: () => void; onChanged: () => void }) {
   const { me, can } = useAuth();
@@ -272,6 +302,7 @@ export function ConversationPanel({ conversationId, onBack, onChanged }: { conve
             {' · '}
             {assignedName ? `Atendente: ${assignedName}` : 'Na fila'}
           </p>
+          {conv.lead && <ConversationLeadTags leadId={conv.lead.id} />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {conv.lead && (

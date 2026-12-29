@@ -5,6 +5,7 @@ import type { Server, Socket } from 'socket.io';
 import { hasPermission, tenantAdminRoom, tenantAllRoom, tenantQueueRoom, userRoom, type MemberRole } from '@lead/shared';
 import { loadEnv } from '../config/env';
 import type { AccessTokenPayload } from '../common/auth-user';
+import { CustomDomainService } from '../common/custom-domain.service';
 import { DbService } from '../common/db.service';
 import { RealtimeService } from '../common/realtime.service';
 
@@ -17,6 +18,11 @@ import { RealtimeService } from '../common/realtime.service';
   cors: {
     credentials: true,
     origin: (origin: string | undefined, cb: (err: Error | null, ok?: boolean) => void) => {
+      const domains = CustomDomainService.instance;
+      if (domains) {
+        domains.isAllowedOrigin(origin).then((ok) => cb(null, ok), () => cb(null, false));
+        return;
+      }
       const env = loadEnv();
       const allowed = [env.APP_URL, ...(env.CORS_EXTRA_ORIGINS?.split(',').map((s) => s.trim()) || [])];
       cb(null, !origin || allowed.includes(origin));

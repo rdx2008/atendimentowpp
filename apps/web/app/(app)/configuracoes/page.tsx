@@ -7,6 +7,8 @@ import { useAuth } from '@/lib/auth';
 import { MembersTab } from '@/components/settings/members-tab';
 import { AuditTab, PlanTab, QuickRepliesTab, TeamsTab } from '@/components/settings/other-tabs';
 import { ProfileTab } from '@/components/settings/profile-tab';
+import { BrandingTab } from '@/components/settings/branding-tab';
+import { TagsTab } from '@/components/settings/tags-tab';
 import { PageHeader, PageLoader, Tabs } from '@/components/ui';
 
 function Settings() {
@@ -20,6 +22,8 @@ function Settings() {
     { value: 'usuarios', label: 'Usuários', hidden: !hasTenant },
     { value: 'equipes', label: 'Equipes', hidden: !hasTenant },
     { value: 'respostas', label: 'Respostas rápidas', hidden: !hasTenant || !can('conversations.own') },
+    { value: 'etiquetas', label: 'Etiquetas', hidden: !hasTenant || !can('leads.read') },
+    { value: 'marca', label: 'Marca e domínio', hidden: !hasTenant },
     { value: 'plano', label: 'Plano e uso', hidden: !hasTenant },
     { value: 'auditoria', label: 'Auditoria', hidden: !hasTenant || !can('audit.read') },
   ];
@@ -35,6 +39,8 @@ function Settings() {
       {tab === 'usuarios' && <MembersTab />}
       {tab === 'equipes' && <TeamsTab />}
       {tab === 'respostas' && <QuickRepliesTab />}
+      {tab === 'etiquetas' && <TagsTab />}
+      {tab === 'marca' && <BrandingTab />}
       {tab === 'plano' && <PlanTab />}
       {tab === 'auditoria' && <AuditTab />}
     </div>

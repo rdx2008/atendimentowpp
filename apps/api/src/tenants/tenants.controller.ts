@@ -26,7 +26,7 @@ export class TenantsController {
       orderBy: { createdAt: 'desc' },
       include: { plan: { select: { code: true, name: true } }, _count: { select: { members: true } } },
     });
-    return rows.map(({ _count, ...t }) => ({ ...t, membersCount: _count.members }));
+    return rows.map(({ _count, customDomainToken: _t, logoKey: _k, ...t }) => ({ ...t, membersCount: _count.members }));
   }
 
   @Get('tenants/:id')
@@ -39,7 +39,8 @@ export class TenantsController {
       },
     });
     if (!t) throw new NotFoundException();
-    return t;
+    const { customDomainToken: _t, logoKey: _k, ...rest } = t;
+    return rest;
   }
 
   @Post('tenants')

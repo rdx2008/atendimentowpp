@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { createLeadSchema, leadListQuerySchema, leadNoteSchema, quoteSchema, updateLeadSchema } from '@lead/shared';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { createLeadSchema, leadListQuerySchema, leadNoteSchema, quoteSchema, setLeadTagsSchema, updateLeadSchema } from '@lead/shared';
 import type { z } from 'zod';
 import type { TenantUser } from '../common/auth-user';
 import { CurrentUser, RequirePermission } from '../common/decorators';
@@ -38,6 +38,12 @@ export class LeadsController {
   @RequirePermission('leads.write')
   update(@CurrentUser() u: TenantUser, @Param('id', ParseUUIDPipe) id: string, @Body(zod(updateLeadSchema)) body: z.infer<typeof updateLeadSchema>) {
     return this.leads.update(u, id, body);
+  }
+
+  @Put(':id/tags')
+  @RequirePermission('leads.write')
+  setTags(@CurrentUser() u: TenantUser, @Param('id', ParseUUIDPipe) id: string, @Body(zod(setLeadTagsSchema)) body: { tagIds: string[] }) {
+    return this.leads.setTags(u, id, body.tagIds);
   }
 
   @Post(':id/notes')

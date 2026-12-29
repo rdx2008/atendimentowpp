@@ -2,6 +2,16 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { isUniqueViolation, Prisma, type TxClient } from '@lead/database';
 import { CLOSED_LEAD_STATUSES, hasPermission, normalizePhone, REALTIME_EVENTS, tenantAllRoom } from '@lead/shared';
 import type { createLeadSchema, leadListQuerySchema, quoteSchema, updateLeadSchema } from '@lead/shared';
+
+/** Etiquetas do lead, em ordem alfabética. */
+const TAGS_INCLUDE = {
+  tags: { include: { tag: { select: { id: true, name: true, color: true } } }, orderBy: { tag: { name: 'asc' } } },
+} satisfies Prisma.LeadInclude;
+
+type WithTagRows = { tags: { tag: { id: string; name: string; color: string } }[] };
+function flattenTags<T extends WithTagRows>(lead: T): Omit<T, 'tags'> & { tags: { id: string; name: string; color: string }[] } {
+  return { ...lead, tags: lead.tags.map((t) => t.tag) };
+}
 import type { z } from 'zod';
 import type { TenantUser } from '../common/auth-user';
 import { AuditService } from '../common/audit.service';
@@ -31,6 +41,7 @@ export class LeadsService {
         q.status ? { status: q.status } : {},
         q.assignedUserId ? { assignedUserId: q.assignedUserId } : {},
         q.websiteId ? { websiteId: q.websiteId } : {},
+        q.tagId ? { tags: { some: { tagId: q.tagId } } } : {},
         q.search
           ? {
               contact: {
@@ -51,6 +62,7 @@ export class LeadsService {
           include: {
             contact: { select: { id: true, name: true, phone: true, email: true } },
             attributions: { where: { attributionType: { in: ['LAST_NON_DIRECT', 'CTWA', 'FIRST_TOUCH'] } } },
+            ...TAGS_INCLUDE,
           },
           orderBy: { createdAt: 'desc' },
           skip: (q.page - 1) * q.pageSize,
@@ -58,7 +70,7 @@ export class LeadsService {
         }),
         tx.lead.count({ where }),
       ]);
-      return { items, total, page: q.page, pageSize: q.pageSize };
+      return { items: items.map(flattenTags), total, page: q.page, pageSize: q.pageSize };
     });
   }
 
@@ -85,6 +97,7 @@ export class LeadsService {
           notes: { orderBy: { createdAt: 'desc' } },
           quotes: { orderBy: { createdAt: 'desc' } },
           conversions: { include: { deliveries: true }, orderBy: { occurredAt: 'desc' } },
+          ...TAGS_INCLUDE,
         },
       });
       if (!lead) throw new NotFoundException('Lead não encontrado');
@@ -93,8 +106,35 @@ export class LeadsService {
         select: { id: true, status: true, whatsappAccountId: true, lastMessageAt: true, leadId: true },
         orderBy: { createdAt: 'desc' },
       });
-      return { ...lead, conversations };
+      return { ...flattenTags(lead), conversations };
     });
+  }
+
+  /** Substitui as etiquetas do lead pelo conjunto informado. */
+  async setTags(u: TenantUser, id: string, tagIds: string[]) {
+    const result = await this.db.tenant(u.tenantId, async (tx) => {
+      const lead = await tx.lead.findFirst({ where: { id, deletedAt: null, AND: [this.accessFilter(u)] } });
+      if (!lead) throw new NotFoundException('Lead não encontrado');
+      if (tagIds.length) {
+        const found = await tx.leadTag.count({ where: { id: { in: tagIds } } });
+        if (found !== tagIds.length) throw new BadRequestException('Etiqueta inválida');
+      }
+      const before = await tx.leadTagAssignment.findMany({ where: { leadId: id }, select: { tagId: true } });
+      await tx.leadTagAssignment.deleteMany({ where: { leadId: id, tagId: { notIn: tagIds } } });
+      await tx.leadTagAssignment.createMany({
+        data: tagIds.map((tagId) => ({ tenantId: u.tenantId, leadId: id, tagId, createdBy: u.userId })),
+        skipDuplicates: true,
+      });
+      const updated = await tx.lead.findUniqueOrThrow({ where: { id }, include: TAGS_INCLUDE });
+      return { tags: flattenTags(updated).tags, before: before.map((b) => b.tagId) };
+    });
+    const added = tagIds.filter((t) => !result.before.includes(t));
+    const removed = result.before.filter((t) => !tagIds.includes(t));
+    if (added.length || removed.length) {
+      await this.audit.forUser(u, 'lead.tags_changed', 'lead', id, { added, removed });
+      this.realtime.toRooms([tenantAllRoom(u.tenantId)], REALTIME_EVENTS.LEAD_UPDATED, { id, tags: result.tags });
+    }
+    return result.tags;
   }
 
   private async upsertContact(tx: TxClient, tenantId: string, c: { name?: string; phone: string; email?: string; companyName?: string }) {

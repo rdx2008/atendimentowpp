@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import {
   CreateBucketCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
   PutObjectCommand,
@@ -65,6 +66,10 @@ export class StorageService implements OnModuleInit {
   async put(key: string, body: Buffer, contentType: string) {
     await this.require().send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }));
     return key;
+  }
+
+  async delete(key: string) {
+    await this.require().send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }
 
   async get(key: string): Promise<{ stream: Readable; contentType?: string; length?: number }> {

@@ -13,6 +13,8 @@ import { formatDateTime, formatMoney } from '@/lib/format';
 import type { Lead, Member, Paged, Website } from '@/lib/types';
 import { qs } from '@/lib/utils';
 import { AttributionBadge, LeadStatusBadge } from '@/components/status';
+import { TagList } from '@/components/tags/tag-badge';
+import { useLeadTags } from '@/components/tags/tag-picker';
 import { Alert, Button, Card, Dialog, EmptyState, Field, Input, PageHeader, Pagination, Select, Table, TableMessage, TBody, TD, TH, THead, TR } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
 
@@ -147,6 +149,7 @@ function LeadsList() {
   const [status, setStatus] = React.useState<LeadStatus | ''>(
     initialStatus && (LEAD_STATUSES as readonly string[]).includes(initialStatus) ? (initialStatus as LeadStatus) : '',
   );
+  const [tagId, setTagId] = React.useState(params.get('tagId') ?? '');
   const [search, setSearch] = React.useState('');
   const [q, setQ] = React.useState('');
   const [page, setPage] = React.useState(1);
@@ -161,10 +164,17 @@ function LeadsList() {
     return () => clearTimeout(t);
   }, [search]);
 
-  const { data, error, isLoading, mutate } = useSWR<Paged<Lead>>(`/leads${qs({ status, search: q, page, pageSize })}`, { keepPreviousData: true });
+  const { data, error, isLoading, mutate } = useSWR<Paged<Lead>>(`/leads${qs({ status, tagId, search: q, page, pageSize })}`, { keepPreviousData: true });
   const { data: members } = useSWR<Member[]>('/members');
+  const { data: tags } = useLeadTags();
   const names = React.useMemo(() => new Map((members || []).map((m) => [m.userId, m.name])), [members]);
-  useRealtime(REALTIME_EVENTS.LEAD_UPDATED, () => void mutate());
+  useRealtime<Partial<Lead> & { id?: string }>(REALTIME_EVENTS.LEAD_UPDATED, (p) => {
+    // Evento parcial (só etiquetas): mescla no item da lista sem recarregar.
+    const partial = !!p?.id && Object.keys(p).every((k) => k === 'id' || k === 'tags');
+    if (partial && !tagId) {
+      void mutate((prev) => (prev ? { ...prev, items: prev.items.map((l) => (l.id === p.id ? { ...l, ...p } : l)) } : prev), { revalidate: false });
+    } else void mutate();
+  });
 
   return (
     <div>
@@ -201,6 +211,25 @@ function LeadsList() {
               </option>
             ))}
           </Select>
+          {(tags?.length || tagId) ? (
+            <Select
+              value={tagId}
+              onChange={(e) => {
+                setTagId(e.target.value);
+                setPage(1);
+              }}
+              className="w-[200px]"
+              aria-label="Etiqueta"
+            >
+              <option value="">Todas as etiquetas</option>
+              {tagId && tags && !tags.some((t) => t.id === tagId) && <option value={tagId}>Etiqueta removida</option>}
+              {tags?.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.leadCount})
+                </option>
+              ))}
+            </Select>
+          ) : null}
         </div>
         {error && <Alert tone="danger" className="m-3">{errorMessage(error)}</Alert>}
         <Table>
@@ -208,6 +237,7 @@ function LeadsList() {
             <tr>
               <TH>Contato</TH>
               <TH>Status</TH>
+              <TH>Etiquetas</TH>
               <TH>Origem</TH>
               <TH>Atribuição</TH>
               <TH className="text-right">Valor</TH>
@@ -216,10 +246,10 @@ function LeadsList() {
             </tr>
           </THead>
           <TBody>
-            {isLoading && !data && <TableMessage colSpan={7}>Carregando...</TableMessage>}
+            {isLoading && !data && <TableMessage colSpan={8}>Carregando...</TableMessage>}
             {data?.items.length === 0 && (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={8}>
                   <EmptyState icon={Users} title="Nenhum lead encontrado" description="Ajuste os filtros ou cadastre um novo lead." />
                 </td>
               </tr>
@@ -234,6 +264,9 @@ function LeadsList() {
                 </TD>
                 <TD>
                   <LeadStatusBadge status={l.status} />
+                </TD>
+                <TD className="max-w-[220px]">
+                  <TagList tags={l.tags} max={3} empty={<span className="text-muted-foreground">—</span>} />
                 </TD>
                 <TD className="max-w-[260px] truncate text-muted-foreground" title={sourceOf(l)}>
                   {sourceOf(l)}

@@ -26,6 +26,8 @@ SERVICE_USER_MINIO=$(rand 16)
 SERVICE_PASSWORD_MINIO=$(rand 32)
 SERVICE_PASSWORD_SUPERADMIN=$ADMIN_PASSWORD
 SUPERADMIN_EMAIL=$ADMIN_EMAIL
+# Sem MFA só no teste: o Super Admin precisa criar a empresa pela API.
+REQUIRE_ADMIN_MFA=false
 EVOLUTION_API_URL=http://evolution:8080
 EVOLUTION_API_KEY=$(rand 64)
 EVOLUTION_WEBHOOK_BASE_URL=http://api:3001
@@ -98,5 +100,8 @@ done
 
 echo "API autenticando na Evolution com EVOLUTION_API_URL/EVOLUTION_API_KEY:"
 node_in api "fetch(process.env.EVOLUTION_API_URL+'/instance/fetchInstances',{headers:{apikey:process.env.EVOLUTION_API_KEY}}).then(async r=>{console.log(r.status,(await r.text()).slice(0,200));process.exit(r.ok?0:1)})"
+
+echo "Fluxos da API (empresa, etiquetas, marca e domínio próprio):"
+"${DC[@]}" exec -T -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$ADMIN_PASSWORD" web node - < infrastructure/ci/api-smoke.cjs
 
 echo "Stack saudável."

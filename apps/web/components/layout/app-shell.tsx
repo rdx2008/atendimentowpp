@@ -7,6 +7,7 @@ import { Building2, LogOut, Menu, MessageSquare, ShieldAlert, X } from 'lucide-r
 import { REALTIME_EVENTS } from '@lead/shared';
 import { useAuth, useRealtime } from '@/lib/auth';
 import { useToast } from '@/components/ui/toast';
+import { useBrandColor } from '@/lib/use-brand-color';
 import { cn } from '@/lib/utils';
 import { Alert, Button, Card, PageLoader } from '@/components/ui';
 import { canSee, homeRoute, NAV_ITEMS, visibleNav } from './nav';
@@ -49,12 +50,24 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function Brand() {
+  const { me } = useAuth();
+  const tenant = me?.activeTenant;
+  const logoUrl = tenant?.logoUrl || null;
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const showLogo = !!logoUrl && failed !== logoUrl;
   return (
-    <Link href="/" className="flex items-center gap-2 px-5 py-4">
-      <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-        <MessageSquare className="h-4 w-4" />
-      </span>
-      <span className="text-sm font-semibold tracking-tight">Lead Platform</span>
+    <Link href="/" className="flex min-h-16 items-center gap-2 px-5 py-4" title={tenant?.name}>
+      {showLogo ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={logoUrl} alt={tenant?.name ?? 'Logotipo'} className="max-h-9 max-w-[180px] object-contain" onError={() => setFailed(logoUrl)} />
+      ) : (
+        <>
+          <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
+            <MessageSquare className="h-4 w-4" />
+          </span>
+          <span className="text-sm font-semibold tracking-tight">Lead Platform</span>
+        </>
+      )}
     </Link>
   );
 }
@@ -123,6 +136,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  useBrandColor(me?.activeTenant?.brandPrimaryColor);
 
   React.useEffect(() => {
     if (status === 'unauthenticated') router.replace(`/login?next=${encodeURIComponent(pathname)}`);

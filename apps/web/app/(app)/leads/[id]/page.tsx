@@ -13,6 +13,8 @@ import { ATTRIBUTION_TYPE_LABELS, ATTRIBUTION_LABELS, CONVERSATION_STATUS_LABELS
 import type { Attribution, LeadDetail, Member } from '@/lib/types';
 import { AttributionBadge, LeadStatusBadge } from '@/components/status';
 import { StatusChangeDialog } from '@/components/leads/status-change-dialog';
+import { TagList } from '@/components/tags/tag-badge';
+import { TagPicker } from '@/components/tags/tag-picker';
 import {
   Alert,
   Badge,
@@ -76,8 +78,12 @@ export default function LeadDetailPage() {
   const [busy, setBusy] = React.useState<string | null>(null);
   const writable = can('leads.write');
 
-  useRealtime<{ id: string }>(REALTIME_EVENTS.LEAD_UPDATED, (l) => {
-    if (l?.id === id) void mutate();
+  useRealtime<Partial<LeadDetail> & { id?: string }>(REALTIME_EVENTS.LEAD_UPDATED, (l) => {
+    if (l?.id !== id) return;
+    // Evento parcial (ex.: só etiquetas): mescla os campos sem perder o restante do lead.
+    const partial = Object.keys(l).every((k) => k === 'id' || k === 'tags');
+    if (partial) void mutate((prev) => (prev ? { ...prev, ...l } : prev), { revalidate: false });
+    else void mutate();
   });
 
   React.useEffect(() => {
@@ -150,6 +156,17 @@ export default function LeadDetailPage() {
               <LeadStatusBadge status={lead.status} />
               <AttributionBadge status={lead.attributionStatus} />
               <span className="text-xs text-muted-foreground">Criado em {formatDateTime(lead.createdAt)}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <TagList tags={lead.tags} empty={!writable ? <span className="text-xs text-muted-foreground">Sem etiquetas</span> : undefined} />
+              {writable && (
+                <TagPicker
+                  leadId={lead.id}
+                  value={lead.tags ?? []}
+                  className="h-7 px-2"
+                  onSaved={(tags) => void mutate((prev) => (prev ? { ...prev, tags } : prev), { revalidate: false })}
+                />
+              )}
             </div>
           </div>
           {writable && (

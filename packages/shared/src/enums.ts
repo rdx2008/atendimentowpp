@@ -43,3 +43,16 @@ export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 export const CONSENT_MODES = ['DISABLED', 'OPTIONAL', 'REQUIRED'] as const;
 export type ConsentMode = (typeof CONSENT_MODES)[number];
+
+export const CUSTOM_DOMAIN_STATUSES = ['PENDING_DNS', 'PENDING_ACTIVATION', 'ACTIVE', 'ERROR'] as const;
+export type CustomDomainStatus = (typeof CUSTOM_DOMAIN_STATUSES)[number];
+
+export const CUSTOM_DOMAIN_STATUS_LABELS: Record<CustomDomainStatus, string> = {
+  PENDING_DNS: 'Aguardando DNS',
+  PENDING_ACTIVATION: 'Aguardando ativação no servidor',
+  ACTIVE: 'Ativo',
+  ERROR: 'Erro',
+};
+
+/** Paleta sugerida para etiquetas (qualquer #rrggbb é aceito). */
+export const TAG_COLOR_PRESETS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#4b5563'] as const;

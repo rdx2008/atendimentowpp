@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module';
+import { BrandingPublicController, CustomDomainsAdminController, TenantBrandingController } from './branding/branding.controller';
 import { AuthGuard } from './common/auth.guard';
 import { CommonModule } from './common/common.module';
 import { RateLimitGuard } from './common/rate-limit.guard';
@@ -12,6 +13,7 @@ import { ConversionsController } from './conversions/conversions.controller';
 import { ConversionsService } from './conversions/conversions.service';
 import { HealthController } from './health/health.controller';
 import { IntegrationsController } from './integrations/integrations.controller';
+import { LeadTagsController } from './leads/lead-tags.controller';
 import { LeadsController } from './leads/leads.controller';
 import { LeadsService } from './leads/leads.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
@@ -38,6 +40,10 @@ import { WhatsappModule } from './whatsapp/whatsapp.module';
     MessagesController,
     ContactsController,
     LeadsController,
+    LeadTagsController,
+    BrandingPublicController,
+    TenantBrandingController,
+    CustomDomainsAdminController,
     ConversionsController,
     IntegrationsController,
     ReportsController,

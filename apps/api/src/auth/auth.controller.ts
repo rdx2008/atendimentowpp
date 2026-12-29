@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { changePasswordSchema, loginSchema, mfaCodeSchema, switchTenantSchema } from '@lead/shared';
 import { ENV, Env } from '../config/env';
 import type { AuthUser } from '../common/auth-user';
+import { requestHost } from '../common/custom-domain.service';
 import { CurrentUser, NoTenant, Public, RateLimit } from '../common/decorators';
 import { zod } from '../common/zod.pipe';
 import { AuthService, SessionResult } from './auth.service';
@@ -15,7 +16,7 @@ export class AuthController {
   constructor(private readonly auth: AuthService, @Inject(ENV) private readonly env: Env) {}
 
   private client(req: Request) {
-    return { ip: req.ip, userAgent: req.headers['user-agent'] };
+    return { ip: req.ip, userAgent: req.headers['user-agent'], host: requestHost(req) };
   }
 
   private setCookie(res: Response, s: SessionResult) {
@@ -72,15 +73,15 @@ export class AuthController {
 
   @NoTenant()
   @Get('me')
-  me(@CurrentUser() user: AuthUser) {
-    return this.auth.me(user);
+  me(@CurrentUser() user: AuthUser, @Req() req: Request) {
+    return this.auth.me(user, requestHost(req));
   }
 
   @NoTenant()
   @Post('switch-tenant')
   @HttpCode(200)
-  switchTenant(@CurrentUser() user: AuthUser, @Body(zod(switchTenantSchema)) body: { tenantId: string }) {
-    return this.auth.switchTenant(user, body.tenantId);
+  switchTenant(@CurrentUser() user: AuthUser, @Body(zod(switchTenantSchema)) body: { tenantId: string }, @Req() req: Request) {
+    return this.auth.switchTenant(user, body.tenantId, requestHost(req));
   }
 
   @NoTenant()

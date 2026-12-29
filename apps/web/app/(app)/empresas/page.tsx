@@ -3,12 +3,39 @@
 import * as React from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { Building2, Plus } from 'lucide-react';
+import { Building2, Copy, ExternalLink, Globe, Plus, RefreshCw } from 'lucide-react';
 import { createTenantSchema } from '@lead/shared';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatDateTime } from '@/lib/format';
-import { Alert, Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, Field, Input, PageHeader, Select, Table, TableMessage, TBody, TD, TH, THead, TR } from '@/components/ui';
+import type { CustomDomainsOverview } from '@/lib/types';
+import { copyToClipboard } from '@/lib/utils';
+import { DomainStatusBadge } from '@/components/settings/branding-tab';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  Dialog,
+  EmptyState,
+  Field,
+  Input,
+  PageHeader,
+  Select,
+  Table,
+  TableMessage,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+  Textarea,
+} from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
 
 interface Plan {
@@ -147,6 +174,124 @@ function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean
   );
 }
 
+function CustomDomainsCard() {
+  const toast = useToast();
+  const { data, error, isLoading, mutate } = useSWR<CustomDomainsOverview>('/custom-domains');
+  const [busy, setBusy] = React.useState<string | null>(null);
+
+  async function check(tenantId: string) {
+    setBusy(tenantId);
+    try {
+      await api.post(`/custom-domains/${tenantId}/check`);
+      await mutate();
+      toast.success('Verificação concluída');
+    } catch (err) {
+      toast.error('Não foi possível verificar', errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copy(text: string) {
+    if (await copyToClipboard(text)) toast.success('Copiado');
+    else toast.error('Não foi possível copiar');
+  }
+
+  return (
+    <Card className="mt-6">
+      <CardHeader>
+        <div>
+          <CardTitle>Domínios próprios</CardTitle>
+          <CardDescription>Empresas que configuraram um endereço próprio para o painel. Depois que o DNS estiver correto, ative o domínio no servidor.</CardDescription>
+        </div>
+      </CardHeader>
+      {error && <Alert tone="danger" className="m-4">{errorMessage(error)}</Alert>}
+      {data && (
+        <CardContent className="grid gap-4 border-b border-border lg:grid-cols-3">
+          <Field
+            className="lg:col-span-2"
+            label="Domínios para o Coolify"
+            hint="Cole esta lista no campo Domains do serviço web no Coolify e faça Redeploy; depois clique em Verificar."
+          >
+            <div className="flex items-start gap-2">
+              <Textarea readOnly rows={2} value={data.coolifyDomains} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} aria-label="Domínios para o Coolify" />
+              <Button variant="outline" size="sm" onClick={() => void copy(data.coolifyDomains)} disabled={!data.coolifyDomains}>
+                <Copy className="h-3.5 w-3.5" /> Copiar
+              </Button>
+            </div>
+          </Field>
+          <div className="flex flex-col gap-1.5 text-sm">
+            <p className="font-medium">Destino do DNS</p>
+            {data.dns.cnameTarget && (
+              <p className="text-muted-foreground">
+                CNAME → <span className="font-mono text-foreground">{data.dns.cnameTarget}</span>
+              </p>
+            )}
+            {data.dns.ips.length > 0 && (
+              <p className="text-muted-foreground">
+                A → <span className="font-mono text-foreground">{data.dns.ips.join(', ')}</span>
+              </p>
+            )}
+            {!data.dns.cnameTarget && data.dns.ips.length === 0 && <p className="text-muted-foreground">Não configurado no servidor.</p>}
+          </div>
+        </CardContent>
+      )}
+      <Table>
+        <THead>
+          <tr>
+            <TH>Empresa</TH>
+            <TH>Domínio</TH>
+            <TH>Status</TH>
+            <TH>Mensagem</TH>
+            <TH>Última verificação</TH>
+            <TH className="text-right">Ações</TH>
+          </tr>
+        </THead>
+        <TBody>
+          {isLoading && <TableMessage colSpan={6}>Carregando...</TableMessage>}
+          {data?.items.length === 0 && (
+            <tr>
+              <td colSpan={6}>
+                <EmptyState icon={Globe} title="Nenhum domínio próprio" description="As empresas configuram o domínio em Configurações → Marca e domínio." />
+              </td>
+            </tr>
+          )}
+          {data?.items.map((d) => (
+            <TR key={d.id}>
+              <TD className="font-medium">{d.name}</TD>
+              <TD className="font-mono text-xs">
+                {d.customDomain && d.customDomainStatus === 'ACTIVE' ? (
+                  <a href={`https://${d.customDomain}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                    {d.customDomain} <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  d.customDomain ?? '—'
+                )}
+              </TD>
+              <TD>
+                <DomainStatusBadge status={d.customDomainStatus} />
+              </TD>
+              <TD className="max-w-[320px] text-xs text-muted-foreground">
+                <p className="line-clamp-2" title={d.customDomainMessage ?? ''}>
+                  {d.customDomainMessage || '—'}
+                </p>
+              </TD>
+              <TD className="whitespace-nowrap text-muted-foreground">{formatDateTime(d.customDomainCheckedAt)}</TD>
+              <TD>
+                <div className="flex justify-end">
+                  <Button size="sm" variant="outline" loading={busy === d.id} disabled={!!busy || !d.customDomain} onClick={() => void check(d.id)}>
+                    <RefreshCw className="h-3.5 w-3.5" /> Verificar
+                  </Button>
+                </div>
+              </TD>
+            </TR>
+          ))}
+        </TBody>
+      </Table>
+    </Card>
+  );
+}
+
 export default function EmpresasPage() {
   const { me, switchTenant } = useAuth();
   const toast = useToast();
@@ -244,7 +389,7 @@ export default function EmpresasPage() {
                 <TD className="whitespace-nowrap text-muted-foreground">{formatDateTime(t.createdAt)}</TD>
                 <TD>
                   <div className="flex justify-end gap-2">
-                    {t.status === 'ACTIVE' && me.activeTenant?.id !== t.id && (
+                    {t.status === 'ACTIVE' && me.activeTenant?.id !== t.id && !me.domainTenant && (
                       <Button size="sm" variant="ghost" onClick={() => void switchTenant(t.id).then(() => toast.success('Empresa ativa', t.name)).catch((err) => toast.error('Falha', errorMessage(err)))}>
                         Acessar
                       </Button>
@@ -265,6 +410,7 @@ export default function EmpresasPage() {
           </TBody>
         </Table>
       </Card>
+      <CustomDomainsCard />
       <CreateTenantDialog open={createOpen} onClose={() => setCreateOpen(false)} plans={plans} onCreated={() => (toast.success('Empresa criada'), void mutate())} />
       <ConfirmDialog
         open={!!suspending}

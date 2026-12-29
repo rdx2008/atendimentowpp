@@ -237,6 +237,44 @@ export const leadListQuerySchema = paginationSchema.extend({
   status: z.enum(LEAD_STATUSES).optional(),
   assignedUserId: uuid.optional(),
   websiteId: uuid.optional(),
+  /** Filtra leads que tenham esta etiqueta. */
+  tagId: uuid.optional(),
+});
+
+// ---------- Etiquetas de lead ----------
+export const hexColorSchema = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Cor inválida (use #rrggbb)')
+  .transform((v) => v.toLowerCase());
+
+export const leadTagSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  color: hexColorSchema,
+  description: z.string().trim().max(200).nullable().optional(),
+});
+export const updateLeadTagSchema = leadTagSchema.partial();
+
+/** Substitui o conjunto de etiquetas do lead. */
+export const setLeadTagsSchema = z.object({
+  tagIds: z.array(uuid).max(20).transform((ids) => [...new Set(ids)]),
+});
+
+// ---------- Marca e domínio próprio ----------
+export const brandingSchema = z.object({
+  primaryColor: hexColorSchema.nullable(),
+});
+
+/** Hostname completo (sem protocolo, porta ou caminho), ex.: painel.empresa.com.br */
+export const customDomainSchema = z.object({
+  domain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((v) => v.replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, ''))
+    .refine(
+      (v) => v.length <= 253 && /^(?=.{1,253}$)(?!-)([a-z0-9-]{1,63}(?<!-)\.)+[a-z]{2,63}$/.test(v),
+      'Domínio inválido. Use apenas o endereço, ex.: painel.suaempresa.com.br',
+    ),
 });
 
 // ---------- Integrações e anúncios ----------

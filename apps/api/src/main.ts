@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { AppModule } from './app.module';
 import { loadEnv } from './config/env';
 import { RedisService } from './common/redis.service';
+import { CustomDomainService } from './common/custom-domain.service';
 import { RedisIoAdapter } from './realtime/redis-io.adapter';
 
 // Contadores BigInt (impressões, cliques, uso) serializados como número no JSON.
@@ -42,11 +43,15 @@ async function bootstrap() {
 
   // CORS: rotas públicas de rastreamento aceitam qualquer origem (validada por site no serviço);
   // o restante só aceita o painel.
-  const panelOrigins = new Set([env.APP_URL, ...(env.CORS_EXTRA_ORIGINS?.split(',').map((s) => s.trim()).filter(Boolean) || [])]);
+  // Painel: APP_URL, CORS_EXTRA_ORIGINS e os domínios próprios ativos das empresas.
+  const domains = app.get(CustomDomainService);
   app.enableCors((req: any, cb) => {
     const origin = req.header('Origin');
     if (String(req.url).startsWith('/api/v1/tracking/')) return cb(null, { origin: true, credentials: false, methods: ['GET', 'POST'], maxAge: 86400 });
-    cb(null, { origin: !origin || panelOrigins.has(origin), credentials: true, maxAge: 600 });
+    domains
+      .isAllowedOrigin(origin)
+      .then((ok) => cb(null, { origin: ok, credentials: true, maxAge: 600 }))
+      .catch(() => cb(null, { origin: false }));
   });
 
   app.setGlobalPrefix('api/v1');

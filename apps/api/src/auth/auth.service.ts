@@ -10,6 +10,7 @@ import { ENV, Env } from '../config/env';
 import type { AccessTokenPayload, AuthUser } from '../common/auth-user';
 import { AuditService } from '../common/audit.service';
 import { membershipCacheKey } from '../common/auth.guard';
+import { CustomDomainService } from '../common/custom-domain.service';
 import { DbService } from '../common/db.service';
 import { RedisService } from '../common/redis.service';
 import { SecretsService } from '../common/secrets.service';
@@ -30,7 +31,11 @@ export interface SessionResult {
 interface ClientInfo {
   ip?: string;
   userAgent?: string;
+  /** Host acessado (domínio próprio de empresa ou o painel principal). */
+  host?: string | null;
 }
+
+const TENANT_SELECT = { id: true, name: true, logoUrl: true, brandPrimaryColor: true, timezone: true, currency: true } as const;
 
 @Injectable()
 export class AuthService {
@@ -40,6 +45,7 @@ export class AuthService {
     private readonly audit: AuditService,
     private readonly secrets: SecretsService,
     private readonly redis: RedisService,
+    private readonly domains: CustomDomainService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -84,7 +90,14 @@ export class AuthService {
     });
 
     const memberships = await this.activeMemberships(user.id);
-    const tenantId = memberships[0]?.tenantId ?? null;
+    let tenantId: string | null = memberships[0]?.tenantId ?? null;
+    // Domínio próprio: só os usuários daquela empresa entram por ele.
+    const domainTenant = await this.domains.tenantForHost(client.host);
+    if (domainTenant) {
+      if (memberships.some((m) => m.tenantId === domainTenant.id)) tenantId = domainTenant.id;
+      else if (user.isSuperAdmin) tenantId = null;
+      else throw new ForbiddenException(`Este endereço é exclusivo da empresa ${domainTenant.name}. Use o endereço principal da plataforma.`);
+    }
     if (!tenantId && !user.isSuperAdmin) throw new ForbiddenException('Usuário sem empresa ativa');
 
     const session = await this.createSession(user.id, tenantId, randomUUID(), client);
@@ -95,7 +108,7 @@ export class AuthService {
   private async activeMemberships(userId: string) {
     const rows = await this.db.system.tenantUser.findMany({
       where: { userId, status: 'ACTIVE', tenant: { status: 'ACTIVE' } },
-      include: { tenant: { select: { id: true, name: true, logoUrl: true, timezone: true, currency: true } } },
+      include: { tenant: { select: TENANT_SELECT } },
       orderBy: { createdAt: 'asc' },
     });
     return rows.map((r) => ({ tenantId: r.tenantId, role: r.role, tenant: r.tenant }));
@@ -171,7 +184,7 @@ export class AuthService {
   }
 
   // ----------------------------------------------------------- tenant/me
-  async me(user: AuthUser) {
+  async me(user: AuthUser, host?: string | null) {
     const u = await this.db.system.user.findUniqueOrThrow({
       where: { id: user.userId },
       select: { id: true, name: true, email: true, isSuperAdmin: true, mfaEnabled: true, lastLoginAt: true },
@@ -181,10 +194,13 @@ export class AuthService {
     if (!activeTenant && user.tenantId && user.isSuperAdmin) {
       activeTenant = await this.db.system.tenant.findUnique({
         where: { id: user.tenantId },
-        select: { id: true, name: true, logoUrl: true, timezone: true, currency: true },
+        select: TENANT_SELECT,
       });
     }
+    const domainTenant = await this.domains.tenantForHost(host);
     return {
+      /** Empresa dona do domínio acessado (o painel não oferece troca de empresa nele). */
+      domainTenant: domainTenant ? { id: domainTenant.id, name: domainTenant.name } : null,
       user: u,
       role: user.role,
       activeTenant,
@@ -193,7 +209,11 @@ export class AuthService {
     };
   }
 
-  async switchTenant(user: AuthUser, tenantId: string) {
+  async switchTenant(user: AuthUser, tenantId: string, host?: string | null) {
+    const domainTenant = await this.domains.tenantForHost(host);
+    if (domainTenant && domainTenant.id !== tenantId) {
+      throw new ForbiddenException(`Neste endereço só é possível acessar a empresa ${domainTenant.name}`);
+    }
     const member = await this.db.system.tenantUser.findUnique({ where: { tenantId_userId: { tenantId, userId: user.userId } } });
     const tenant = await this.db.system.tenant.findUnique({ where: { id: tenantId } });
     if (!tenant) throw new BadRequestException('Empresa não encontrada');

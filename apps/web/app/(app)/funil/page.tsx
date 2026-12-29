@@ -11,6 +11,7 @@ import type { Lead, Paged } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { StatusChangeDialog } from '@/components/leads/status-change-dialog';
 import { AttributionBadge } from '@/components/status';
+import { TagList } from '@/components/tags/tag-badge';
 import { Alert, PageHeader, Spinner } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
 
@@ -58,6 +59,7 @@ function Column({ status, summary, onMove, writable }: { status: LeadStatus; sum
             <div className="mt-2">
               <AttributionBadge status={l.attributionStatus} />
             </div>
+            <TagList tags={l.tags} max={4} size="xs" className="mt-2" />
             {writable && (
               <select
                 aria-label="Mover lead"
@@ -94,7 +96,16 @@ export default function FunilPage() {
   const refreshAll = React.useCallback(() => {
     void mutate((k) => typeof k === 'string' && k.startsWith('/leads'));
   }, [mutate]);
-  useRealtime(REALTIME_EVENTS.LEAD_UPDATED, refreshAll);
+  useRealtime<Partial<Lead> & { id?: string }>(REALTIME_EVENTS.LEAD_UPDATED, (p) => {
+    // Evento parcial (só etiquetas): mescla nos cartões sem recarregar as colunas.
+    const partial = !!p?.id && Object.keys(p).every((k) => k === 'id' || k === 'tags');
+    if (!partial) return refreshAll();
+    void mutate(
+      (k) => typeof k === 'string' && k.startsWith('/leads?status='),
+      (prev?: Paged<Lead>) => (prev ? { ...prev, items: prev.items.map((l) => (l.id === p.id ? { ...l, ...p } : l)) } : prev),
+      { revalidate: false },
+    );
+  });
 
   const byStatus = new Map((funnel || []).map((r) => [r.status, r]));
   const total = (funnel || []).reduce((a, b) => a + b.count, 0);

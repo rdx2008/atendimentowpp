@@ -24,7 +24,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 | # | Brecha | O que a especificação diz | Problema | Status / solução |
 |---|---|---|---|---|
 | C1 | **Proxy e SSL em conflito com o Coolify** | Nginx + Let's Encrypt na VPS | O Coolify já opera Traefik/Caddy com ACME nas portas 80/443. Um Nginx adicional disputa portas e cria proxy duplo. | ✅ Nginx removido. Serviços só expõem portas internas; domínios e SSL ficam no Coolify. `postgres`, `redis`, `minio` e `evolution` não têm domínio público. |
-| C2 | **WhatsApp por QR Code é não oficial** | "Multi-WhatsApp com arquitetura híbrida"; 6.3 exige "legalidade" para novos provedores | A Evolution API usa o protocolo do WhatsApp Web (Baileys). Isso viola os Termos do WhatsApp, pode **banir o número**, quebra quando a Meta muda o protocolo e não tem templates nem janela oficial. | ⚠️ Provedor isolado atrás da interface comum. A Evolution fica só na rede interna, com token de 256 bits por número na URL do webhook. A UI mostra o aviso de risco. O envio tem limitador. **Decisão de negócio pendente:** usar só para volume baixo e atendimento humano, nunca para disparo em massa; recomendar a Cloud API aos clientes de maior volume. |
+| C2 | **WhatsApp por QR Code é não oficial** | "Multi-WhatsApp com arquitetura híbrida"; 6.3 exige "legalidade" para novos provedores | A Evolution API usa o protocolo do WhatsApp Web (Baileys). Isso viola os Termos do WhatsApp, pode **banir o número**, quebra quando a Meta muda o protocolo e não tem templates nem janela oficial. | ⚠️ Provedor isolado atrás da interface comum. Usa a Evolution já existente do cliente (`EVOLUTION_API_URL`), com token de 256 bits por número na URL do webhook. A UI mostra o aviso de risco. O envio tem limitador. **Decisão de negócio pendente:** usar só para volume baixo e atendimento humano, nunca para disparo em massa; recomendar a Cloud API aos clientes de maior volume. |
 | C3 | **Cloud API multiempresa exige ser Tech Provider** | "Provedor principal: Cloud API" | Para conectar números de vários clientes, a plataforma precisa de um app Meta verificado (Business Verification, App Review e idealmente Embedded Signup). O webhook é **um só por app**, e não um por cliente. | ⚠️ Roteamento por `phone_number_id`, com unicidade global. Validação de assinatura `X-Hub-Signature-256` sobre o corpo bruto. Cadastro manual de token no MVP. ⏳ O fluxo Embedded Signup e a aprovação da Meta levam semanas e precisam começar já. |
 | C4 | **RLS sem desenho de implementação** | "Row Level Security como camada adicional" | Com Prisma e pool de conexões, `SET` comum vaza contexto entre requisições. O dono das tabelas ignora RLS. Um superusuário anula tudo. | ✅ Dois papéis: `app_user` (com RLS) e `app_system` (BYPASSRLS, só para webhooks, login e Super Admin). Contexto via `set_config('app.tenant_id', …, true)` dentro de cada transação. A política é reaplicada a cada deploy em toda tabela com `tenant_id`, e um teste de isolamento roda no CI. |
 | C5 | **Segredos sem cofre definido** | `credentials_secret_ref` | O campo aponta para um cofre que não existe na arquitetura. | ✅ AES-256-GCM em repouso (`credentials_enc`), com rotação de chave (`ENCRYPTION_KEY_PREVIOUS`). ⚠️ **Perder a `ENCRYPTION_KEY` significa perder todas as credenciais salvas**: guarde-a fora da VPS. Evolução futura: Vault ou KMS. |
@@ -71,13 +71,21 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 | M9 | Moeda da conta de anúncio diferente da moeda da empresa | ⏳ Gasto guardado com moeda; falta conversão cambial. |
 | M10 | Alteração do valor da venda depois do envio | ⏳ Exige *conversion adjustments* do Google. |
 | M11 | Convite e redefinição de senha por e-mail | ⏳ A stack não tem SMTP. Hoje o admin define a senha inicial. |
-| M12 | A Evolution guarda cópia das mensagens no próprio schema | ⏳ A anonimização LGPD ainda não limpa esse schema `evolution_api`. |
+| M12 | A Evolution guarda cópia das mensagens no próprio banco | ⏳ A Evolution é externa (instalação do cliente): a anonimização LGPD da plataforma não apaga as cópias guardadas lá. Definir rotina de limpeza nela. |
 | M13 | Limitador de envio é global, não por número | ⏳ Criar um limitador por conta para reduzir o risco de banimento. |
 | M14 | A tabela de rotas (10.1) não tem update, delete, atribuição nem LGPD | ✅ API completa (ver `apps/api/src/**/*.controller.ts`). |
 | M15 | CSRF/XSS sem estratégia | ✅ Proxy de mesma origem, cookie `SameSite=Strict` + `httpOnly`, header anti-CSRF, Helmet e conteúdo renderizado como texto. |
 | B1 | Fuso horário dos relatórios | ✅ Períodos interpretados no fuso da empresa. |
 | B2 | Acesso do Super Admin aos dados de uma empresa | ✅ Exige MFA e registra `superadmin.tenant_access` na auditoria. |
 | B3 | Fuso horário do servidor de banco não definido | ✅ Encontrado nos testes de integração: com o Postgres fora de UTC, `now()` gravava horários deslocados e quebrava as janelas de atribuição. `setup-roles` agora fixa `timezone = UTC` no banco e nos papéis. |
+
+## 4.1 Funções adicionadas depois da análise
+
+| Função | Situação |
+|---|---|
+| Etiquetas de lead | ✅ Etiquetas por empresa (nome e cor), aplicadas em leads, com filtro na lista e exibição no funil. Isoladas por RLS, com teste automatizado. |
+| Marca da empresa | ✅ Logo (PNG/JPG/WEBP até 1 MB, SVG recusado por segurança) e cor principal aplicados no painel e no login. |
+| Domínio próprio (opcional) | ✅ Cadastro pela empresa, verificação automática de DNS e de roteamento HTTPS, login restrito aos usuários da empresa naquele domínio e origem liberada para o tempo real. ⏳ A ativação no Coolify é manual (colar a lista em *Domains* e fazer redeploy). Automatizar pela API do Coolify exige redeploy da stack a cada domínio novo. |
 
 ## 5. Pendências que dependem de terceiros ou de decisão
 

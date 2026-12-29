@@ -1,6 +1,7 @@
 import type {
   AttributionStatus,
   ConnectionStatus,
+  CustomDomainStatus,
   LeadStatus,
   MemberRole,
   WhatsAppProviderType,
@@ -19,6 +20,8 @@ export interface TenantSummary {
   id: string;
   name: string;
   logoUrl?: string | null;
+  /** Cor principal da marca (#rrggbb) ou null para o visual padrão. */
+  brandPrimaryColor?: string | null;
   timezone: string;
   currency: string;
 }
@@ -42,6 +45,64 @@ export interface MeResponse {
   activeTenant: TenantSummary | null;
   memberships: Membership[];
   mfaSetupRequired: boolean;
+  /** Empresa dona do domínio próprio em que o painel foi aberto (null no endereço principal). */
+  domainTenant?: { id: string; name: string } | null;
+}
+
+// ------------------------------------------------------------ etiquetas
+/** Etiqueta como aparece nos leads. */
+export interface LeadTagRef {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface LeadTag extends LeadTagRef {
+  description: string | null;
+  leadCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ------------------------------------------------- marca e domínio próprio
+/** GET /branding (público), resolvido pelo host do navegador. */
+export interface PublicBranding {
+  tenantId: string | null;
+  name: string | null;
+  logoUrl: string | null;
+  primaryColor: string | null;
+}
+
+export interface CustomDomainState {
+  domain: string | null;
+  status: CustomDomainStatus | null;
+  message: string | null;
+  checkedAt: string | null;
+  activatedAt: string | null;
+  dns: { cnameTarget: string; ips: string[] };
+}
+
+export interface TenantBranding {
+  name: string;
+  logoUrl: string | null;
+  primaryColor: string | null;
+  domain: CustomDomainState;
+}
+
+export interface CustomDomainRow {
+  id: string;
+  name: string;
+  customDomain: string | null;
+  customDomainStatus: CustomDomainStatus | null;
+  customDomainMessage: string | null;
+  customDomainCheckedAt: string | null;
+  customDomainActivatedAt: string | null;
+}
+
+export interface CustomDomainsOverview {
+  items: CustomDomainRow[];
+  coolifyDomains: string;
+  dns: { cnameTarget: string; ips: string[] };
 }
 
 export interface Contact {
@@ -101,6 +162,8 @@ export interface Lead {
   closedAt: string | null;
   contact?: Contact;
   attributions?: Attribution[];
+  /** Etiquetas (ordenadas por nome). */
+  tags?: LeadTagRef[];
 }
 
 export interface ConversionDelivery {

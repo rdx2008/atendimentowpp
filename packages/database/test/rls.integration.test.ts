@@ -36,6 +36,8 @@ describe.skipIf(!run)('Row Level Security', () => {
   });
 
   afterAll(async () => {
+    await system.query('DELETE FROM lead_tags WHERE tenant_id = ANY($1::uuid[])', [[tenantA, tenantB]]);
+    await system.query('DELETE FROM leads WHERE tenant_id = ANY($1::uuid[])', [[tenantA, tenantB]]);
     await system.query('DELETE FROM contacts WHERE tenant_id = ANY($1::uuid[])', [[tenantA, tenantB]]);
     await system.query('DELETE FROM tenants WHERE id = ANY($1::uuid[])', [[tenantA, tenantB]]);
     await Promise.all([system.end(), app.end()]);
@@ -70,4 +72,48 @@ describe.skipIf(!run)('Row Level Security', () => {
   it('auditoria é somente inserção', async () => {
     await expect(asTenant(tenantA, () => app.query('DELETE FROM audit_logs'))).rejects.toThrow(/permission denied/i);
   });
+
+  describe('etiquetas de lead', () => {
+    let leadA = '';
+    let tagB = '';
+
+    beforeAll(async () => {
+      const c = await system.query('SELECT id FROM contacts WHERE tenant_id = $1', [tenantA]);
+      const l = await system.query(
+        'INSERT INTO leads (id, tenant_id, contact_id, updated_at) VALUES (gen_random_uuid(), $1, $2, now()) RETURNING id',
+        [tenantA, c.rows[0].id],
+      );
+      leadA = l.rows[0].id;
+      await system.query("INSERT INTO lead_tags (id, tenant_id, name, color, updated_at) VALUES (gen_random_uuid(), $1, 'VIP', '#2563eb', now())", [tenantA]);
+      const t = await system.query("INSERT INTO lead_tags (id, tenant_id, name, color, updated_at) VALUES (gen_random_uuid(), $1, 'Só B', '#16a34a', now()) RETURNING id", [tenantB]);
+      tagB = t.rows[0].id;
+    });
+
+    it('cada empresa vê só as próprias etiquetas', async () => {
+      const r = await asTenant(tenantA, () => app.query('SELECT name FROM lead_tags'));
+      expect(r.rows.map((x) => x.name)).toEqual(['VIP']);
+    });
+
+    it('nome é único por empresa sem diferenciar maiúsculas', async () => {
+      await expect(
+        asTenant(tenantA, () => app.query("INSERT INTO lead_tags (id, tenant_id, name, color, updated_at) VALUES (gen_random_uuid(), $1, 'vip', '#000000', now())", [tenantA])),
+      ).rejects.toThrow(/duplicate key/i);
+      // A mesma etiqueta pode existir em outra empresa.
+      await asTenant(tenantB, () => app.query("INSERT INTO lead_tags (id, tenant_id, name, color, updated_at) VALUES (gen_random_uuid(), $1, 'VIP', '#000000', now())", [tenantB]));
+    });
+
+    it('rejeita cor fora do formato #rrggbb', async () => {
+      await expect(
+        asTenant(tenantA, () => app.query("INSERT INTO lead_tags (id, tenant_id, name, color, updated_at) VALUES (gen_random_uuid(), $1, 'Cor', 'blue', now())", [tenantA])),
+      ).rejects.toThrow(/lead_tags_color_hex/);
+    });
+
+    it('não aplica etiqueta de outra empresa a um lead', async () => {
+      // Mesmo com o contexto certo, a FK composta (tenant_id, tag_id) impede misturar empresas.
+      await expect(
+        asTenant(tenantA, () => app.query('INSERT INTO lead_tag_assignments (tenant_id, lead_id, tag_id) VALUES ($1, $2, $3)', [tenantA, leadA, tagB])),
+      ).rejects.toThrow(/foreign key/i);
+    });
+  });
 });
+

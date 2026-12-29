@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizePhone, parseJid } from './phone';
 import { classifyTouch, parseGaClientId } from './attribution';
 import { extractJourneyCode } from './journey';
-import { updateLeadSchema } from './schemas';
+import { brandingSchema, customDomainSchema, leadTagSchema, setLeadTagsSchema, updateLeadSchema } from './schemas';
 import { hasPermission } from './permissions';
 
 describe('normalizePhone', () => {
@@ -77,5 +77,39 @@ describe('permissions', () => {
   it('agente não gerencia integrações', () => {
     expect(hasPermission('AGENT', 'integrations.manage')).toBe(false);
     expect(hasPermission('ADMIN', 'integrations.manage')).toBe(true);
+  });
+});
+
+describe('etiquetas', () => {
+  it('normaliza a cor e exige #rrggbb', () => {
+    expect(leadTagSchema.parse({ name: ' VIP ', color: '#AABBCC' })).toMatchObject({ name: 'VIP', color: '#aabbcc' });
+    expect(leadTagSchema.safeParse({ name: 'VIP', color: 'red' }).success).toBe(false);
+    expect(leadTagSchema.safeParse({ name: '', color: '#000000' }).success).toBe(false);
+  });
+  it('remove etiquetas repetidas e limita a 20', () => {
+    const id = '7d0e8c3e-3b8f-4a43-9a51-0c6b3c1f2a10';
+    expect(setLeadTagsSchema.parse({ tagIds: [id, id] }).tagIds).toEqual([id]);
+    expect(setLeadTagsSchema.safeParse({ tagIds: Array.from({ length: 21 }, () => id) }).success).toBe(false);
+  });
+  it('agente aplica etiquetas, mas não cria', () => {
+    expect(hasPermission('AGENT', 'leads.write')).toBe(true);
+    expect(hasPermission('AGENT', 'tags.manage')).toBe(false);
+    expect(hasPermission('MANAGER', 'tags.manage')).toBe(true);
+  });
+});
+
+describe('marca e domínio próprio', () => {
+  it('aceita cor nula (padrão da plataforma)', () => {
+    expect(brandingSchema.parse({ primaryColor: null }).primaryColor).toBeNull();
+    expect(brandingSchema.safeParse({ primaryColor: '#12345' }).success).toBe(false);
+  });
+  it('limpa protocolo, caminho e maiúsculas do domínio', () => {
+    expect(customDomainSchema.parse({ domain: 'https://Painel.Empresa.com.br/login' }).domain).toBe('painel.empresa.com.br');
+    expect(customDomainSchema.parse({ domain: 'crm.cliente.io.' }).domain).toBe('crm.cliente.io');
+  });
+  it('rejeita endereços inválidos', () => {
+    for (const d of ['localhost', 'painel', '-x.com.br', 'a..b.com', 'painel.empresa.com.br:8443', '192.168.0.10']) {
+      expect(customDomainSchema.safeParse({ domain: d }).success, d).toBe(false);
+    }
   });
 });

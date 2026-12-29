@@ -125,7 +125,23 @@ A plataforma fala com a sua Evolution por `EVOLUTION_API_URL`, e ela entrega os 
 
 Para gestão de consentimento (modo `REQUIRED`), chame `window.leadPlatform.consent(true)` quando o visitante aceitar.
 
-## 9. Backups
+## 9. Domínio próprio de uma empresa (opcional)
+
+Cada empresa pode, se quiser, acessar o painel por um endereço dela (ex.: `painel.empresa.com.br`), com o logo e a cor da marca. Quem não configurar continua usando o endereço principal.
+
+1. **A empresa** (proprietário ou admin) abre **Configurações → Marca e domínio**, informa o domínio e cria no DNS dela um registro **CNAME** apontando para o domínio do painel (ou **A** para o IP do servidor). A tela mostra os valores exatos.
+2. A plataforma verifica o DNS sozinha a cada 5 minutos. Quando estiver correto, o status muda para **Aguardando ativação no servidor**.
+3. **Você** (Super Admin) abre **Empresas → Domínios próprios** e copia a lista pronta de domínios. No Coolify, cole essa lista no campo **Domains** do serviço `web` e faça **Redeploy**. O Coolify emite o certificado SSL de cada domínio.
+4. Clique em **Verificar**. A plataforma acessa `https://<domínio>/api/v1/branding/verify` e, se a resposta vier dela mesma, marca o domínio como **Ativo**.
+
+Com o domínio ativo:
+- a tela de login mostra o logo e a cor da empresa;
+- só os usuários daquela empresa entram por ele, e a troca de empresa fica desabilitada;
+- o endereço principal continua funcionando normalmente.
+
+> O redeploy reinicia os serviços da stack por alguns segundos: prefira ativar domínios novos em horário de pouco uso. Logo e cor podem ser usados sem domínio próprio.
+
+## 10. Backups
 
 Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente às 04:00 UTC (`BACKUP_CRON`).
 
@@ -133,7 +149,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 - Restaurar: pare `api` e `worker`, rode `restore.sh db-AAAAMMDDTHHMMSSZ.dump.enc` e depois **redeploy** (o `migrate` reaplica papéis e permissões).
 - **Teste a restauração todo mês** num ambiente de homologação.
 
-## 10. Homologação e desenvolvimento
+## 11. Homologação e desenvolvimento
 
 - Crie o environment **staging** no mesmo projeto do Coolify apontando para a branch `develop`, com domínios próprios (`app.staging…`, `api.staging…`). Cada environment tem banco, volumes e segredos próprios.
 - Com 8 GB de RAM, prefira homologação numa VPS separada (veja a brecha A16 em `docs/ANALISE-DE-ESCOPO.md`).
@@ -141,7 +157,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
   - **GitHub App do Coolify** (mais simples): cada `git push` na `main` dispara o deploy.
   - **Depois do CI** (mais seguro): desligue o *Auto Deploy* no Coolify e crie no GitHub os secrets `COOLIFY_WEBHOOK_URL` (Deploy Webhook do recurso) e `COOLIFY_TOKEN` (API token do Coolify). O workflow `.github/workflows/ci.yml` faz build, testes (incluindo o isolamento por RLS), sobe a stack completa do `docker-compose.yml` para testá-la e só então dispara o deploy.
 
-## 11. Solução de problemas
+## 12. Solução de problemas
 
 | Sintoma | Causa provável |
 |---|---|
@@ -151,6 +167,8 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 | QR Code não aparece | `EVOLUTION_API_URL` ou `EVOLUTION_API_KEY` errados, ou a sua Evolution está fora do ar: veja os logs da `api` |
 | QR lido, mas o status não muda / mensagens não chegam | A sua Evolution não alcança o domínio da `api`: teste o acesso de dentro dela ou ajuste `EVOLUTION_WEBHOOK_BASE_URL` |
 | Mídias recebidas não abrem | `DATABASE_SAVE_DATA_NEW_MESSAGE` desligado na sua Evolution |
+| Domínio próprio fica em "Aguardando DNS" | O CNAME/A ainda não propagou ou aponta para outro lugar: confira o valor mostrado na tela |
+| Domínio fica em "Aguardando ativação" | O domínio ainda não está no campo *Domains* do serviço `web` no Coolify, ou falta o redeploy |
 | Webhook da Meta retorna 401 | `META_APP_SECRET` errado |
 | Tracker retorna 403 "Origem não autorizada" | Domínio do site diferente do cadastrado: adicione em *Domínios permitidos* |
 | Redis com erro de memória | Aumente a RAM; a política `noeviction` é obrigatória para as filas |

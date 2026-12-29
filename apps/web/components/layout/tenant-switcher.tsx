@@ -17,14 +17,17 @@ interface TenantRow {
 
 export function useSwitchableTenants() {
   const { me } = useAuth();
-  const isSuper = !!me?.user.isSuperAdmin && !me?.mfaSetupRequired;
+  const domainTenant = me?.domainTenant ?? null;
+  const isSuper = !!me?.user.isSuperAdmin && !me?.mfaSetupRequired && !domainTenant;
   const { data: allTenants } = useSWR<TenantRow[]>(isSuper ? '/tenants' : null);
-  return React.useMemo(() => {
+  return React.useMemo((): { id: string; name: string; group: 'member' | 'admin' }[] => {
+    // No domínio próprio de uma empresa só ela pode ser usada (a API recusa a troca).
+    if (domainTenant) return [{ id: domainTenant.id, name: domainTenant.name, group: 'member' }];
     const map = new Map<string, { id: string; name: string; group: 'member' | 'admin' }>();
     for (const m of me?.memberships || []) map.set(m.tenantId, { id: m.tenantId, name: m.tenant.name, group: 'member' });
     for (const t of allTenants || []) if (!map.has(t.id) && t.status === 'ACTIVE') map.set(t.id, { id: t.id, name: t.name, group: 'admin' });
     return [...map.values()];
-  }, [me?.memberships, allTenants]);
+  }, [me?.memberships, allTenants, domainTenant]);
 }
 
 export function TenantSwitcher({ className }: { className?: string }) {
@@ -35,7 +38,8 @@ export function TenantSwitcher({ className }: { className?: string }) {
   const current = me?.activeTenant?.id ?? '';
 
   if (!me) return null;
-  if (options.length <= 1 && current) {
+  // Domínio próprio: sem seletor, apenas o nome da empresa.
+  if ((options.length <= 1 || me.domainTenant) && current) {
     return (
       <div className={cn('flex min-w-0 items-center gap-2 text-sm font-medium text-foreground', className)}>
         <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />

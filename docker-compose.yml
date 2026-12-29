@@ -71,8 +71,10 @@ services:
     environment:
       REDIS_PASSWORD: ${SERVICE_PASSWORD_REDIS}
 
+  # A MinIO deixou de publicar imagens gratuitas no Docker Hub (2025). pgsty/minio é um
+  # fork comunitário com a mesma configuração. Troque por MINIO_IMAGE se preferir outra.
   minio:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -89,7 +91,7 @@ services:
   # Conexão WhatsApp por QR Code (não oficial). Sem domínio público:
   # a API conversa com ela pela rede interna e recebe webhooks em http://api:3001.
   evolution:
-    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:latest}
+    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:v2.3.8}
     restart: unless-stopped
     environment:
       SERVER_TYPE: http

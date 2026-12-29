@@ -57,7 +57,8 @@ O SSL (Let's Encrypt) é emitido pelo proxy do Coolify, e as URLs internas acomp
 |---|---|
 | `META_APP_SECRET` | WhatsApp Cloud API oficial |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_REGION` | Backup diário fora da VPS (recomendado) |
-| `EVOLUTION_IMAGE` | Fixar a versão da Evolution, ex.: `evoapicloud/evolution-api:v2.x.y` |
+| `EVOLUTION_IMAGE` | Versão da Evolution (padrão `evoapicloud/evolution-api:v2.3.8`) |
+| `MINIO_IMAGE` | Imagem S3 interna (padrão `pgsty/minio`, fork da MinIO) |
 | `SENTRY_DSN` | Monitoramento de erros |
 
 > ⚠️ **Copie para um cofre de senhas, fora do servidor:** `SERVICE_PASSWORD_64_ENCRYPTION` (sem ela as credenciais salvas não podem ser lidas) e `SERVICE_PASSWORD_64_BACKUP` (sem ela os backups não podem ser restaurados).

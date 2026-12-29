@@ -39,6 +39,8 @@ DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml -f
 
 cleanup() {
   status=$?
+  # Copia o log da etapa antes que a saída da limpeza (logs dos serviços) seja anexada a ele.
+  cp /tmp/smoke-stage.log /tmp/smoke-fail.log 2>/dev/null || true
   if [ $status -ne 0 ]; then
     echo "::group::Logs dos serviços"
     "${DC[@]}" ps -a || true
@@ -46,7 +48,7 @@ cleanup() {
     echo "::endgroup::"
     # Também como anotações do GitHub (visíveis no resumo da execução).
     annotate() { local t=$1 m; m=$(cat); m=${m//'%'/'%25'}; m=${m//$'\r'/'%0D'}; m=${m//$'\n'/'%0A'}; echo "::error title=$t::$m"; }
-    sleep 1; tail -c 6000 /tmp/smoke-stage.log 2>/dev/null | annotate "falha na etapa $STAGE" || true
+    tail -c 6000 /tmp/smoke-fail.log 2>/dev/null | annotate "falha na etapa $STAGE" || true
     "${DC[@]}" ps -a --format '{{.Service}} {{.Status}}' 2>&1 | annotate "estado dos serviços" || true
     for s in $("${DC[@]}" config --services); do
       st=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$("${DC[@]}" ps -aq "$s")" 2>/dev/null || echo "sem container")

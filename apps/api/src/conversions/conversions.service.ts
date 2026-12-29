@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { recordConversionEvent, type LeadStatus, type TxClient } from '@lead/database';
-import { ConversionJob, InternalEventName, QUEUES } from '@lead/shared';
+import { ConversionJob, InternalEventName, QUEUES, queueJobId } from '@lead/shared';
 import { QueueService } from '../common/queue.service';
 
 export const STATUS_EVENTS: Partial<Record<LeadStatus, InternalEventName>> = {
@@ -27,7 +27,7 @@ export class ConversionsService {
 
   /** Enfileirar somente após o commit da transação. */
   dispatch(tenantId: string, conversionEventId: string) {
-    return this.queues.add<ConversionJob>(QUEUES.CONVERSIONS, 'dispatch', { tenantId, conversionEventId }, { jobId: `conv:${conversionEventId}` });
+    return this.queues.add<ConversionJob>(QUEUES.CONVERSIONS, 'dispatch', { tenantId, conversionEventId }, { jobId: queueJobId('conv', conversionEventId) });
   }
 
   /** Reenvio manual: mesmo event_id, nova tentativa. */

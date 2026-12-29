@@ -1,4 +1,4 @@
-import { QUEUES } from '@lead/shared';
+import { QUEUES, queueJobId } from '@lead/shared';
 import type { WorkerContext } from '../context';
 
 /** Consolida contadores de uso do Redis em usage_records (histórico de utilização). */
@@ -51,6 +51,6 @@ export async function requeueStuckWebhooks(ctx: WorkerContext) {
     select: { id: true, attempts: true },
   });
   const q = ctx.queue(QUEUES.WHATSAPP_INBOUND);
-  for (const s of stuck) await q.add('requeue', { webhookInboxId: s.id }, { jobId: `${s.id}:r${s.attempts}` });
+  for (const s of stuck) await q.add('requeue', { webhookInboxId: s.id }, { jobId: queueJobId('requeue', s.id, s.attempts) });
   return { requeued: stuck.length };
 }

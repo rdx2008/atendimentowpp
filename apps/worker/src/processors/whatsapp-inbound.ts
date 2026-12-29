@@ -9,6 +9,7 @@ import {
   REALTIME_EVENTS,
   tenantAdminRoom,
   WhatsAppInboundJob,
+  queueJobId,
 } from '@lead/shared';
 import type { WorkerContext } from '../context';
 
@@ -273,7 +274,7 @@ async function handleMessage(ctx: WorkerContext, account: WhatsAppAccount, m: No
   if (!out) return; // duplicada
 
   for (const id of conversionIds) {
-    await ctx.queue(QUEUES.CONVERSIONS).add('dispatch', { tenantId, conversionEventId: id } satisfies ConversionJob, { jobId: `conv:${id}` });
+    await ctx.queue(QUEUES.CONVERSIONS).add('dispatch', { tenantId, conversionEventId: id } satisfies ConversionJob, { jobId: queueJobId('conv', id) });
   }
 
   // Mídia: baixa do provedor e guarda no storage próprio (URLs da Meta expiram).

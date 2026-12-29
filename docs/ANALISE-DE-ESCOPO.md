@@ -85,7 +85,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 |---|---|
 | Etiquetas de lead | ✅ Etiquetas por empresa (nome e cor), aplicadas em leads, com filtro na lista e exibição no funil. Isoladas por RLS, com teste automatizado. |
 | Marca da empresa | ✅ Logo (PNG/JPG/WEBP até 1 MB, SVG recusado por segurança) e cor principal aplicados no painel e no login. |
-| Domínio próprio (opcional) | ✅ Cadastro pela empresa, verificação automática de DNS e de roteamento HTTPS, login restrito aos usuários da empresa naquele domínio e origem liberada para o tempo real. ⏳ A ativação no Coolify é manual (colar a lista em *Domains* e fazer redeploy). Automatizar pela API do Coolify exige redeploy da stack a cada domínio novo. |
+| Domínio próprio (opcional) | ✅ Cadastro pela empresa, prova de propriedade por registro TXT, verificação automática de DNS e de roteamento HTTPS, login restrito aos usuários da empresa naquele domínio e origem liberada para o tempo real. ⏳ A ativação no Coolify é manual (colar a lista em *Domains* e fazer redeploy). Automatizar pela API do Coolify exige redeploy da stack a cada domínio novo. |
 
 ## 5. Pendências que dependem de terceiros ou de decisão
 

@@ -54,6 +54,13 @@ export function TagPicker({
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Descarta etiquetas que foram excluídas depois de o lead ser carregado (a API recusaria o envio).
+  React.useEffect(() => {
+    if (!tags) return;
+    const existing = new Set(tags.map((t) => t.id));
+    setSelected((s) => ([...s].every((id) => existing.has(id)) ? s : new Set([...s].filter((id) => existing.has(id)))));
+  }, [tags]);
+
   const term = search.trim().toLowerCase();
   const filtered = React.useMemo(() => (tags || []).filter((t) => !term || t.name.toLowerCase().includes(term)), [tags, term]);
   const exact = (tags || []).some((t) => t.name.toLowerCase() === term);
@@ -88,7 +95,9 @@ export function TagPicker({
   async function save() {
     setBusy('save');
     try {
-      const result = await api.put<LeadTagRef[]>(`/leads/${leadId}/tags`, { tagIds: [...selected] });
+      const existing = new Set((tags || []).map((t) => t.id));
+      const tagIds = [...selected].filter((id) => existing.has(id));
+      const result = await api.put<LeadTagRef[]>(`/leads/${leadId}/tags`, { tagIds });
       onSaved?.(result);
       setOpen(false);
       toast.success('Etiquetas atualizadas');

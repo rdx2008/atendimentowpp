@@ -3,10 +3,10 @@
 // Uso: node - < api-smoke.cjs   (variáveis ADMIN_EMAIL e ADMIN_PASSWORD)
 const BASE = 'http://127.0.0.1:3000/api/v1';
 
-async function call(method, path, { token, body, expect = [200, 201] } = {}) {
+async function call(method, path, { token, body, expect = [200, 201], headers = {} } = {}) {
   const res = await fetch(BASE + path, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -75,10 +75,32 @@ function assert(cond, msg) {
   const dom = await call('PUT', '/tenant/domain', { token: t, body: { domain: 'https://Painel.Dominio-Inexistente-Smoke.com.br/' } });
   assert(dom.domain === 'painel.dominio-inexistente-smoke.com.br' && dom.status === 'PENDING_DNS', 'cadastra domínio próprio e fica aguardando DNS');
   assert(typeof dom.dns.cnameTarget === 'string' && dom.dns.cnameTarget.length > 0, 'informa o destino do CNAME');
+  assert(dom.txt && dom.txt.name === '_leadplatform.painel.dominio-inexistente-smoke.com.br' && dom.txt.value.startsWith('lead-platform-verify='), 'pede registro TXT de propriedade');
   const list = await call('GET', '/custom-domains', { token: admin.accessToken });
-  assert(list.coolifyDomains.includes('https://painel.dominio-inexistente-smoke.com.br'), 'Super Admin vê a lista de domínios para o Coolify');
+  assert(list.items.some((i) => i.customDomain === 'painel.dominio-inexistente-smoke.com.br'), 'Super Admin vê o domínio cadastrado');
+  assert(!list.coolifyDomains.includes('dominio-inexistente-smoke'), 'domínio sem propriedade comprovada fica fora da lista do Coolify');
   await call('DELETE', '/tenant/domain', { token: t });
   assert(true, 'remove o domínio próprio');
+
+  // ---------------- rastreamento (passa pela fila e pelo worker)
+  const site = await call('POST', '/websites', { token: t, body: { name: 'Site Smoke', domain: 'site-smoke.example.com' } });
+  const eventId = `evt-smoke-${Date.now()}`;
+  const accepted = await call('POST', '/tracking/events', {
+    headers: { origin: 'https://site-smoke.example.com' },
+    expect: [202],
+    body: {
+      siteKey: site.siteKey,
+      events: [{ eventId, eventName: 'page_view', ts: Date.now(), visitorId: 'visitor-smoke-1', sessionId: 'session-smoke-1', url: 'https://site-smoke.example.com/?utm_source=google', consent: 'granted' }],
+    },
+  });
+  assert(accepted.accepted === 1, 'tracker aceita o evento (fila)');
+  let stored = null;
+  for (let i = 0; i < 30 && !stored; i++) {
+    const ev = await call('GET', `/events?websiteId=${site.id}`, { token: t });
+    stored = ev.items.find((e) => e.eventId === eventId && e.processingStatus !== 'PENDING') || null;
+    if (!stored) await new Promise((r) => setTimeout(r, 1000));
+  }
+  assert(stored && stored.processingStatus === 'PROCESSED', `worker processa o evento de rastreamento (${stored ? stored.processingStatus : 'não gravado'})`);
 
   console.log('API: todos os testes passaram.');
 })().catch((err) => {

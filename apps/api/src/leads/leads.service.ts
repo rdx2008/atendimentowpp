@@ -19,6 +19,12 @@ import { DbService } from '../common/db.service';
 import { RealtimeService } from '../common/realtime.service';
 import { ConversionsService, STATUS_EVENTS } from '../conversions/conversions.service';
 
+/** Leads visíveis ao usuário: atendente vê os próprios e os sem responsável. */
+export function leadAccessFilter(u: TenantUser): Prisma.LeadWhereInput {
+  if (hasPermission(u.role, 'conversations.all') || u.role === 'VIEWER') return {};
+  return { OR: [{ assignedUserId: u.userId }, { assignedUserId: null }] };
+}
+
 @Injectable()
 export class LeadsService {
   constructor(
@@ -29,8 +35,7 @@ export class LeadsService {
   ) {}
 
   private accessFilter(u: TenantUser): Prisma.LeadWhereInput {
-    if (hasPermission(u.role, 'conversations.all') || u.role === 'VIEWER') return {};
-    return { OR: [{ assignedUserId: u.userId }, { assignedUserId: null }] };
+    return leadAccessFilter(u);
   }
 
   async list(u: TenantUser, q: z.infer<typeof leadListQuerySchema>) {

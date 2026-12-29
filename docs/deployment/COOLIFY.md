@@ -129,8 +129,10 @@ Para gestão de consentimento (modo `REQUIRED`), chame `window.leadPlatform.cons
 
 Cada empresa pode, se quiser, acessar o painel por um endereço dela (ex.: `painel.empresa.com.br`), com o logo e a cor da marca. Quem não configurar continua usando o endereço principal.
 
-1. **A empresa** (proprietário ou admin) abre **Configurações → Marca e domínio**, informa o domínio e cria no DNS dela um registro **CNAME** apontando para o domínio do painel (ou **A** para o IP do servidor). A tela mostra os valores exatos.
-2. A plataforma verifica o DNS sozinha a cada 5 minutos. Quando estiver correto, o status muda para **Aguardando ativação no servidor**.
+1. **A empresa** (proprietário ou admin) abre **Configurações → Marca e domínio**, informa o domínio e cria no DNS dela dois registros, com os valores exatos mostrados na tela:
+   - **TXT** `_leadplatform.<domínio>` com o token da empresa: comprova que o domínio é dela (sem isso, outra empresa poderia reivindicar um endereço que já aponta para a plataforma);
+   - **CNAME** apontando para o domínio do painel (ou **A** para o IP do servidor).
+2. A plataforma verifica o DNS sozinha a cada 5 minutos. Quando os dois registros estiverem corretos, o status muda para **Aguardando ativação no servidor**. Só domínios nesse estado (ou ativos) entram na lista do passo 3.
 3. **Você** (Super Admin) abre **Empresas → Domínios próprios** e copia a lista pronta de domínios. No Coolify, cole essa lista no campo **Domains** do serviço `web` e faça **Redeploy**. O Coolify emite o certificado SSL de cada domínio.
 4. Clique em **Verificar**. A plataforma acessa `https://<domínio>/api/v1/branding/verify` e, se a resposta vier dela mesma, marca o domínio como **Ativo**.
 

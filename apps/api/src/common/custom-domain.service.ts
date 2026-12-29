@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { lookup } from 'node:dns/promises';
+import { lookup, resolveTxt } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { isUniqueViolation } from '@lead/database';
 import { randomToken } from '@lead/integrations';
@@ -16,6 +16,12 @@ export interface HostTenant {
 
 const CACHE_MS = 60_000;
 const RECHECK_EVERY_MS = 5 * 60_000;
+
+/** Registro TXT que comprova que a empresa controla o DNS do domínio. */
+export const OWNERSHIP_TXT_PREFIX = '_leadplatform';
+export function ownershipTxt(domain: string, token: string) {
+  return { name: `${OWNERSHIP_TXT_PREFIX}.${domain}`, value: `lead-platform-verify=${token}` };
+}
 
 /** Primeiro valor de um header possivelmente repetido/lista, sem porta, em minúsculas. */
 export function normalizeHost(raw: string | string[] | undefined | null): string | null {
@@ -53,7 +59,10 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
   static instance: CustomDomainService | null = null;
 
   private readonly logger = new Logger('CustomDomain');
-  private readonly cache = new Map<string, { tenant: HostTenant | null; exp: number }>();
+  /** Domínios ATIVOS → empresa. Carregado inteiro do banco (sem consulta por host desconhecido). */
+  private active = new Map<string, HostTenant>();
+  private activeLoadedAt = 0;
+  private loading: Promise<void> | null = null;
   private readonly staticOrigins: Set<string>;
   private readonly platformHosts: Set<string>;
   private panelIpsCache: { ips: string[]; exp: number } | null = null;
@@ -65,7 +74,18 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     @Inject(ENV) private readonly env: Env,
   ) {
     this.staticOrigins = new Set([env.APP_URL, ...(env.CORS_EXTRA_ORIGINS?.split(',').map((s) => s.trim()).filter(Boolean) || [])]);
-    this.platformHosts = new Set([new URL(env.APP_URL).hostname, new URL(env.API_PUBLIC_URL).hostname]);
+    const hostOf = (u: string) => {
+      try {
+        return new URL(u).hostname;
+      } catch {
+        return null;
+      }
+    };
+    this.platformHosts = new Set(
+      [env.APP_URL, env.API_PUBLIC_URL, ...(env.CORS_EXTRA_ORIGINS?.split(',').map((x) => x.trim()) || [])]
+        .map((u) => (u ? hostOf(u) : null))
+        .filter((h): h is string => !!h),
+    );
   }
 
   onModuleInit() {
@@ -91,19 +111,34 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
   /** Empresa dona do host, se for um domínio próprio ATIVO. */
   async tenantForHost(host: string | null | undefined): Promise<HostTenant | null> {
     if (!host || this.platformHosts.has(host)) return null;
-    const hit = this.cache.get(host);
-    if (hit && hit.exp > Date.now()) return hit.tenant;
-    const tenant = await this.db.system.tenant.findFirst({
-      where: { customDomain: host, customDomainStatus: 'ACTIVE', status: 'ACTIVE' },
-      select: { id: true, name: true, logoUrl: true, brandPrimaryColor: true },
-    });
-    this.cache.set(host, { tenant, exp: Date.now() + CACHE_MS });
-    return tenant;
+    await this.ensureActive();
+    return this.active.get(host) ?? null;
   }
 
-  invalidate(host?: string | null) {
-    if (host) this.cache.delete(host);
-    else this.cache.clear();
+  private async ensureActive() {
+    if (Date.now() - this.activeLoadedAt < CACHE_MS) return;
+    if (!this.loading) this.loading = this.loadActive().finally(() => (this.loading = null));
+    await this.loading;
+  }
+
+  private async loadActive() {
+    try {
+      const rows = await this.db.system.tenant.findMany({
+        where: { customDomain: { not: null }, customDomainStatus: 'ACTIVE', status: 'ACTIVE' },
+        select: { id: true, name: true, logoUrl: true, brandPrimaryColor: true, customDomain: true },
+      });
+      this.active = new Map(rows.map(({ customDomain, ...t }) => [customDomain!, t]));
+      this.activeLoadedAt = Date.now();
+    } catch (err: any) {
+      // Mantém a lista anterior e tenta de novo em alguns segundos.
+      this.logger.warn(`Falha ao carregar domínios ativos: ${err?.message}`);
+      this.activeLoadedAt = Date.now() - CACHE_MS + 5_000;
+    }
+  }
+
+  /** Força recarregar a lista de domínios ativos (marca, cor ou status mudaram). */
+  invalidate(_host?: string | null) {
+    this.activeLoadedAt = 0;
   }
 
   /** Origens aceitas pelo CORS/Socket.IO: painel principal + domínios próprios ativos. */
@@ -191,6 +226,9 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     if (!t.customDomain || !t.customDomainToken) return this.state(tenantId);
     const domain = t.customDomain;
 
+    const txt = ownershipTxt(domain, t.customDomainToken);
+    const owned = await this.hasOwnershipTxt(txt.name, txt.value);
+
     const panelIps = await this.panelIps();
     let ips: string[] = [];
     let dnsError: string | null = null;
@@ -203,15 +241,21 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     // Só acessa o domínio informado se ele não apontar para a rede interna (evita SSRF).
     const sameAsPanel = ips.length > 0 && ips.every((ip) => panelIps.includes(ip));
     const reachable = ips.length > 0 && (sameAsPanel || !ips.some(isPrivateIp));
-    const routed = reachable ? await this.verifyHttps(domain, t.customDomainToken) : false;
+    // Só testa o roteamento depois que a empresa provou controlar o DNS do domínio.
+    const routed = owned && reachable ? await this.verifyHttps(domain, t.customDomainToken) : false;
+    const cnameHelp = `CNAME para ${this.panelHost}${panelIps.length ? ` ou A para ${panelIps.join(', ')}` : ''}`;
 
     let status: 'PENDING_DNS' | 'PENDING_ACTIVATION' | 'ACTIVE' = 'PENDING_DNS';
     let message: string | null;
-    if (routed) {
+    if (!owned) {
+      message =
+        `Falta comprovar que o domínio é seu: crie no DNS um registro TXT "${txt.name}" com o valor "${txt.value}".` +
+        (dnsError ? ` O domínio também ainda não aponta para o servidor: crie um registro ${cnameHelp}.` : '');
+    } else if (routed) {
       status = 'ACTIVE';
       message = null;
     } else if (dnsError) {
-      message = `O domínio ainda não aponta para o servidor (${dnsError}). Crie um registro CNAME para ${this.panelHost}${panelIps.length ? ` ou A para ${panelIps.join(', ')}` : ''}.`;
+      message = `O domínio ainda não aponta para o servidor (${dnsError}). Crie um registro ${cnameHelp}.`;
     } else if (panelIps.length && !ips.some((ip) => panelIps.includes(ip))) {
       message = `O domínio aponta para ${ips.join(', ')}, mas o servidor está em ${panelIps.join(', ')}. Ajuste o DNS (CNAME para ${this.panelHost}).`;
       // Com proxy (ex.: Cloudflare) o IP difere, mas o roteamento pode estar correto: mantém pendente.
@@ -221,16 +265,18 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Domínio já ativo não é desativado por uma falha pontual: só registra o aviso.
+    // Grava só se o domínio não mudou durante a verificação (troca/remoção concorrente).
+    const same = { id: tenantId, customDomain: domain, customDomainToken: t.customDomainToken };
     if (t.customDomainStatus === 'ACTIVE' && status !== 'ACTIVE') {
-      await this.db.system.tenant.update({
-        where: { id: tenantId },
+      await this.db.system.tenant.updateMany({
+        where: same,
         data: { customDomainCheckedAt: new Date(), customDomainMessage: `Última verificação falhou: ${message}` },
       });
       return this.state(tenantId);
     }
 
-    await this.db.system.tenant.update({
-      where: { id: tenantId },
+    await this.db.system.tenant.updateMany({
+      where: same,
       data: {
         customDomainStatus: status,
         customDomainMessage: message,
@@ -240,6 +286,15 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     });
     if (status === 'ACTIVE') this.invalidate(domain);
     return this.state(tenantId);
+  }
+
+  private async hasOwnershipTxt(name: string, value: string): Promise<boolean> {
+    try {
+      const records = await resolveTxt(name);
+      return records.some((chunks) => chunks.join('').trim() === value);
+    } catch {
+      return false;
+    }
   }
 
   private async verifyHttps(domain: string, token: string): Promise<boolean> {
@@ -262,6 +317,7 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
       where: { id: tenantId },
       select: {
         customDomain: true,
+        customDomainToken: true,
         customDomainStatus: true,
         customDomainMessage: true,
         customDomainCheckedAt: true,
@@ -270,6 +326,8 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
     });
     return {
       domain: t.customDomain,
+      /** Registro TXT de comprovação de propriedade (nome e valor exatos). */
+      txt: t.customDomain && t.customDomainToken ? ownershipTxt(t.customDomain, t.customDomainToken) : null,
       status: t.customDomainStatus,
       message: t.customDomainMessage,
       checkedAt: t.customDomainCheckedAt,
@@ -281,7 +339,8 @@ export class CustomDomainService implements OnModuleInit, OnModuleDestroy {
   /** Lista para o campo Domains do serviço `web` no Coolify. */
   async coolifyDomains(): Promise<string> {
     const rows = await this.db.system.tenant.findMany({
-      where: { customDomain: { not: null }, customDomainStatus: { in: ['PENDING_ACTIVATION', 'ACTIVE', 'PENDING_DNS'] } },
+      // Só domínios com propriedade comprovada (TXT) entram no roteamento do Coolify.
+      where: { customDomain: { not: null }, customDomainStatus: { in: ['PENDING_ACTIVATION', 'ACTIVE'] } },
       select: { customDomain: true },
       orderBy: { createdAt: 'asc' },
     });

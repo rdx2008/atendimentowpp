@@ -79,6 +79,8 @@ export interface CustomDomainState {
   message: string | null;
   checkedAt: string | null;
   activatedAt: string | null;
+  /** Registro TXT que comprova a propriedade do domínio. */
+  txt: { name: string; value: string } | null;
   dns: { cnameTarget: string; ips: string[] };
 }
 

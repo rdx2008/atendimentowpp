@@ -1,6 +1,6 @@
 import type { Job } from 'bullmq';
 import { fetchGoogleCampaignMetrics, fetchMetaCampaignInsights, GoogleAdsCredentials, type CampaignDailyMetric } from '@lead/integrations';
-import type { AdSyncJob } from '@lead/shared';
+import { queueJobId, type AdSyncJob } from '@lead/shared';
 import type { WorkerContext } from '../context';
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -83,6 +83,6 @@ export async function processAdSync(ctx: WorkerContext, job: Job<AdSyncJob>) {
 export async function enqueueAllAdSyncs(ctx: WorkerContext) {
   const accounts = await ctx.system.adAccount.findMany({ select: { id: true, tenantId: true } });
   const q = ctx.queue('ad-sync');
-  for (const a of accounts) await q.add('sync', { tenantId: a.tenantId, adAccountId: a.id, days: 3 }, { jobId: `sync:${a.id}:${Math.floor(Date.now() / 3600000)}` });
+  for (const a of accounts) await q.add('sync', { tenantId: a.tenantId, adAccountId: a.id, days: 3 }, { jobId: queueJobId('sync', a.id, Math.floor(Date.now() / 3600000)) });
   return { queued: accounts.length };
 }

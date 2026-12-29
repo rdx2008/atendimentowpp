@@ -1,5 +1,5 @@
 import { ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { QUEUES, TrackerBatch, TrackingEventJob } from '@lead/shared';
+import { QUEUES, queueJobId, TrackerBatch, TrackingEventJob } from '@lead/shared';
 import { DbService } from '../common/db.service';
 import { LimitsService } from '../common/limits.service';
 import { QueueService } from '../common/queue.service';
@@ -105,7 +105,7 @@ export class TrackingService {
         name: event.eventName,
         data: { tenantId: site.tenantId, websiteId: site.websiteId, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300), receivedAt, event },
         // jobId determinístico: deduplicação já na fila.
-        opts: { jobId: `${site.tenantId}:${event.eventId}`, attempts: 3 },
+        opts: { jobId: queueJobId('ev', site.tenantId, event.eventId), attempts: 3 },
       })),
     );
     return { accepted: events.length };

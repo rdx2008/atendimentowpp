@@ -230,7 +230,7 @@ function ColorCard({ branding, manage, onChange }: { branding: TenantBranding; m
 }
 
 // --------------------------------------------------------------- domínio
-function DnsInstructions({ domain, dns }: { domain: string; dns: CustomDomainState['dns'] }) {
+function DnsInstructions({ domain, dns, txt }: { domain: string; dns: CustomDomainState['dns']; txt: CustomDomainState['txt'] }) {
   return (
     <div className="flex flex-col gap-3 rounded-md bg-muted/50 p-4 text-sm">
       <p className="font-medium">Configure o DNS no provedor do seu domínio (Registro.br, Cloudflare, GoDaddy...):</p>
@@ -244,6 +244,17 @@ function DnsInstructions({ domain, dns }: { domain: string; dns: CustomDomainSta
             </tr>
           </thead>
           <tbody className="font-mono text-xs">
+            {txt && (
+              <tr>
+                <td className="py-1 pr-4">TXT</td>
+                <td className="py-1 pr-4 break-all">
+                  {txt.name} <CopyButton value={txt.name} />
+                </td>
+                <td className="py-1">
+                  <span className="break-all">{txt.value}</span> <CopyButton value={txt.value} />
+                </td>
+              </tr>
+            )}
             {dns.cnameTarget && (
               <tr>
                 <td className="py-1 pr-4">CNAME</td>
@@ -265,6 +276,11 @@ function DnsInstructions({ domain, dns }: { domain: string; dns: CustomDomainSta
           </tbody>
         </table>
       </div>
+      {txt && (
+        <p className="text-xs text-muted-foreground">
+          O registro <strong>TXT</strong> é obrigatório: ele comprova que o domínio pertence à sua empresa. Mantenha-o enquanto usar o domínio.
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         {dns.cnameTarget && dns.ips.length > 0
           ? 'Use o registro CNAME (recomendado) ou, se o provedor não permitir CNAME, os registros A. Não use os dois ao mesmo tempo.'
@@ -373,7 +389,7 @@ function DomainCard({ state, manage, onChange }: { state: CustomDomainState; man
             )}
             {state.status !== 'ACTIVE' && (
               <>
-                <DnsInstructions domain={state.domain} dns={state.dns} />
+                <DnsInstructions domain={state.domain} dns={state.dns} txt={state.txt} />
                 <p className="text-sm text-muted-foreground">
                   Depois que o DNS estiver correto, o administrador da plataforma ativa o domínio no servidor (certificado HTTPS incluído). A verificação se repete
                   automaticamente a cada poucos minutos — você também pode clicar em “Verificar agora”.

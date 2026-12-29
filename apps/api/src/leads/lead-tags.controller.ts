@@ -7,6 +7,7 @@ import { AuditService } from '../common/audit.service';
 import { DbService } from '../common/db.service';
 import { CurrentUser, RequirePermission } from '../common/decorators';
 import { zod } from '../common/zod.pipe';
+import { leadAccessFilter } from './leads.service';
 
 const MAX_TAGS_PER_TENANT = 200;
 
@@ -21,7 +22,8 @@ export class LeadTagsController {
     const rows = await this.db.tenant(u.tenantId, (tx) =>
       tx.leadTag.findMany({
         orderBy: { name: 'asc' },
-        include: { _count: { select: { assignments: { where: { lead: { deletedAt: null } } } } } },
+        // A contagem respeita o mesmo filtro de acesso da lista de leads.
+        include: { _count: { select: { assignments: { where: { lead: { deletedAt: null, AND: [leadAccessFilter(u)] } } } } } },
       }),
     );
     return rows.map(({ _count, ...t }) => ({ ...t, leadCount: _count.assignments }));

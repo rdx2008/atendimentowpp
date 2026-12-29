@@ -1,6 +1,6 @@
 import { Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { Prisma } from '@lead/database';
-import { dashboardQuerySchema, DashboardQuery, HealthCheckJob, paginationSchema, QUEUES } from '@lead/shared';
+import { dashboardQuerySchema, DashboardQuery, HealthCheckJob, paginationSchema, QUEUES, queueJobId } from '@lead/shared';
 import { z } from 'zod';
 import type { TenantUser } from '../common/auth-user';
 import { DbService } from '../common/db.service';
@@ -67,7 +67,7 @@ export class ReportsController {
   @Post('tag-health/run')
   @HttpCode(202)
   async runTagHealth(@CurrentUser() u: TenantUser) {
-    await this.queues.add<HealthCheckJob>(QUEUES.HEALTH_CHECKS, 'tenant', { tenantId: u.tenantId }, { jobId: `hc:${u.tenantId}:${Math.floor(Date.now() / 60000)}` });
+    await this.queues.add<HealthCheckJob>(QUEUES.HEALTH_CHECKS, 'tenant', { tenantId: u.tenantId }, { jobId: queueJobId('hc', u.tenantId, Math.floor(Date.now() / 60000)) });
     return { queued: true };
   }
 

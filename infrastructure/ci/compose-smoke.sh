@@ -46,7 +46,7 @@ cleanup() {
     echo "::endgroup::"
     # Também como anotações do GitHub (visíveis no resumo da execução).
     annotate() { local t=$1 m; m=$(cat); m=${m//'%'/'%25'}; m=${m//$'\r'/'%0D'}; m=${m//$'\n'/'%0A'}; echo "::error title=$t::$m"; }
-    [ "$STAGE" != checks ] && tail -c 6000 /tmp/smoke-stage.log 2>/dev/null | annotate "falha na etapa $STAGE" || true
+    sleep 1; tail -c 6000 /tmp/smoke-stage.log 2>/dev/null | annotate "falha na etapa $STAGE" || true
     "${DC[@]}" ps -a --format '{{.Service}} {{.Status}}' 2>&1 | annotate "estado dos serviços" || true
     for s in $("${DC[@]}" config --services); do
       st=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$("${DC[@]}" ps -aq "$s")" 2>/dev/null || echo "sem container")
@@ -64,6 +64,8 @@ STAGE=config; "${DC[@]}" config --quiet
 STAGE=build; BUILDKIT_PROGRESS=plain "${DC[@]}" build 2>&1 | tee /tmp/smoke-stage.log
 STAGE=up; "${DC[@]}" up -d 2>&1 | tee /tmp/smoke-stage.log
 STAGE=checks
+# Daqui em diante, toda a saída também vai para o log anexado às anotações em caso de falha.
+exec > >(tee /tmp/smoke-stage.log) 2>&1
 
 health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$("${DC[@]}" ps -aq "$1")" 2>/dev/null || echo missing; }
 

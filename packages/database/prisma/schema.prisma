@@ -152,6 +152,14 @@ enum AdPlatform {
   META_ADS
 }
 
+/// Como a conta de anúncio foi conectada.
+enum AdAuthMethod {
+  /// Login com Google/Facebook (OAuth) usando o app da plataforma.
+  OAUTH
+  /// Credenciais coladas manualmente (modo avançado).
+  MANUAL
+}
+
 enum IntegrationProvider {
   GA4
   META_CAPI
@@ -881,17 +889,24 @@ model WebhookInbox {
 // ============================================================================
 
 model AdAccount {
-  id                String           @id @default(uuid()) @db.Uuid
-  tenantId          String           @map("tenant_id") @db.Uuid
-  platform          AdPlatform
-  externalAccountId String           @map("external_account_id")
-  accountName       String?          @map("account_name")
-  currency          String           @default("BRL") @db.Char(3)
-  credentialsEnc    String?          @map("credentials_enc")
-  connectionStatus  ConnectionStatus @default(PENDING) @map("connection_status")
-  statusReason      String?          @map("status_reason")
-  lastSyncAt        DateTime?        @map("last_sync_at")
-  createdAt         DateTime         @default(now()) @map("created_at")
+  id                  String           @id @default(uuid()) @db.Uuid
+  tenantId            String           @map("tenant_id") @db.Uuid
+  platform            AdPlatform
+  externalAccountId   String           @map("external_account_id")
+  accountName         String?          @map("account_name")
+  currency            String           @default("BRL") @db.Char(3)
+  credentialsEnc      String?          @map("credentials_enc")
+  authMethod          AdAuthMethod     @default(MANUAL) @map("auth_method")
+  /// Quando o acesso expira (tokens da Meta duram ~60 dias). Nulo = não expira.
+  credentialsExpireAt DateTime?        @map("credentials_expire_at")
+  /// Usuário da plataforma que fez a conexão e a identidade usada no login (e-mail Google / nome no Facebook).
+  connectedBy         String?          @map("connected_by") @db.Uuid
+  connectedIdentity   String?          @map("connected_identity")
+  connectedAt         DateTime?        @map("connected_at")
+  connectionStatus    ConnectionStatus @default(PENDING) @map("connection_status")
+  statusReason        String?          @map("status_reason")
+  lastSyncAt          DateTime?        @map("last_sync_at")
+  createdAt           DateTime         @default(now()) @map("created_at")
 
   campaigns Campaign[]
 

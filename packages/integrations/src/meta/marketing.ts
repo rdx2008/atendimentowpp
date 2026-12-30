@@ -1,4 +1,5 @@
 import { fetchJson } from '../http';
+import { appSecretProof } from './oauth';
 
 export interface CampaignDailyMetric {
   externalCampaignId: string;
@@ -19,8 +20,10 @@ export async function fetchMetaCampaignInsights(opts: {
   since: string;
   until: string;
   graphVersion?: string;
+  /** Com o segredo do app, envia appsecret_proof (obrigatório se o app exigir). */
+  appSecret?: string;
 }): Promise<CampaignDailyMetric[]> {
-  const base = `https://graph.facebook.com/${opts.graphVersion || 'v22.0'}`;
+  const base = `https://graph.facebook.com/${opts.graphVersion || 'v27.0'}`;
   const acct = opts.adAccountId.replace(/^act_/, '');
   const params = new URLSearchParams({
     level: 'campaign',
@@ -30,6 +33,8 @@ export async function fetchMetaCampaignInsights(opts: {
     limit: '500',
     access_token: opts.accessToken,
   });
+  const proof = appSecretProof(opts.accessToken, opts.appSecret);
+  if (proof) params.set('appsecret_proof', proof);
   const out: CampaignDailyMetric[] = [];
   let next: string | null = `${base}/act_${acct}/insights?${params}`;
   let guard = 0;

@@ -42,7 +42,7 @@ export class CloudApiProvider implements WhatsAppProvider {
   private readonly base: string;
 
   constructor(private readonly opts: CloudApiOptions) {
-    this.base = `${opts.graphBaseUrl || 'https://graph.facebook.com'}/${opts.graphVersion || 'v22.0'}`;
+    this.base = `${opts.graphBaseUrl || 'https://graph.facebook.com'}/${opts.graphVersion || 'v27.0'}`;
   }
 
   private auth(account: ProviderAccount) {

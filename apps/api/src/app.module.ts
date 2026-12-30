@@ -12,6 +12,7 @@ import { MessagesController } from './conversations/messages.controller';
 import { ConversionsController } from './conversions/conversions.controller';
 import { ConversionsService } from './conversions/conversions.service';
 import { HealthController } from './health/health.controller';
+import { AdOAuthController } from './integrations/ad-oauth.controller';
 import { IntegrationsController } from './integrations/integrations.controller';
 import { LeadTagsController } from './leads/lead-tags.controller';
 import { LeadsController } from './leads/leads.controller';
@@ -46,6 +47,7 @@ import { WhatsappModule } from './whatsapp/whatsapp.module';
     CustomDomainsAdminController,
     ConversionsController,
     IntegrationsController,
+    AdOAuthController,
     ReportsController,
   ],
   providers: [

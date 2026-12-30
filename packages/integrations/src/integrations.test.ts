@@ -146,3 +146,39 @@ describe('google ads', () => {
     expect(formatGoogleDateTime(new Date(Date.UTC(2026, 0, 5, 3, 4, 5)))).toBe('2026-01-05 03:04:05+00:00');
   });
 });
+
+describe('login com Google (OAuth)', () => {
+  it('monta a URL com offline, consent, PKCE e o escopo do Google Ads', async () => {
+    const { googleAuthUrl, pkcePair } = await import('./google/oauth');
+    const { verifier, challenge } = pkcePair();
+    expect(verifier.length).toBeGreaterThanOrEqual(43);
+    const url = new URL(googleAuthUrl({ clientId: 'cid', redirectUri: 'https://api.x/cb', state: 'st', codeChallenge: challenge }));
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    expect(url.searchParams.get('prompt')).toBe('consent');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('scope')).toContain('https://www.googleapis.com/auth/adwords');
+  });
+  it('credenciais OAuth usam o app da plataforma; manuais ficam como estão', async () => {
+    const { resolveGoogleAdsCredentials } = await import('./google/oauth');
+    const app = { clientId: 'c', clientSecret: 's', developerToken: 'd' };
+    expect(resolveGoogleAdsCredentials({ authType: 'oauth', refreshToken: 'r', loginCustomerId: '123' }, app)).toEqual({ ...app, refreshToken: 'r', loginCustomerId: '123' });
+    const manual = { developerToken: 'D', clientId: 'C', clientSecret: 'S', refreshToken: 'R' };
+    expect(resolveGoogleAdsCredentials(manual, app)).toEqual(manual);
+    expect(() => resolveGoogleAdsCredentials({ authType: 'oauth', refreshToken: 'r' }, {})).toThrow(/não configurado/);
+  });
+});
+
+describe('login com Facebook (OAuth)', () => {
+  it('monta a URL do diálogo com ads_read', async () => {
+    const { metaAuthUrl } = await import('./meta/oauth');
+    const url = new URL(metaAuthUrl({ appId: '1', redirectUri: 'https://api.x/cb', state: 'st', graphVersion: 'v27.0' }));
+    expect(url.pathname).toBe('/v27.0/dialog/oauth');
+    expect(url.searchParams.get('scope')).toBe('ads_read');
+  });
+  it('appsecret_proof é HMAC-SHA256 do token com o segredo do app', async () => {
+    const { appSecretProof } = await import('./meta/oauth');
+    const { createHmac } = await import('node:crypto');
+    expect(appSecretProof('tok', 'sec')).toBe(createHmac('sha256', 'sec').update('tok').digest('hex'));
+    expect(appSecretProof('tok')).toBeUndefined();
+  });
+});

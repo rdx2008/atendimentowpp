@@ -51,7 +51,15 @@ const schema = z.object({
 
   META_APP_SECRET: z.string().optional(),
   META_WEBHOOK_VERIFY_TOKEN: z.string().optional(),
-  META_GRAPH_VERSION: z.string().default('v22.0'),
+  META_GRAPH_VERSION: z.string().default('v27.0'),
+  /** App da Meta da plataforma (login com Facebook para contas de anúncio). META_APP_SECRET acima. */
+  META_APP_ID: z.string().optional(),
+  /** App OAuth do Google da plataforma (login com Google para o Google Ads). */
+  GOOGLE_OAUTH_CLIENT_ID: z.string().optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional(),
+  /** Developer token da MCC da plataforma (obrigatório para qualquer chamada à API do Google Ads). */
+  GOOGLE_ADS_DEVELOPER_TOKEN: z.string().optional(),
+  GOOGLE_ADS_API_VERSION: z.string().default('v26'),
 
   EVOLUTION_API_URL: z.string().optional().transform((v) => (v ? noTrailingSlash(v) : v)),
   EVOLUTION_API_KEY: z.string().optional(),

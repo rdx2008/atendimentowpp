@@ -63,7 +63,7 @@ export async function sendCapiEvent(input: CapiEventInput): Promise<CapiResult> 
   const body: Record<string, unknown> = { data: [event] };
   if (input.testEventCode) body.test_event_code = input.testEventCode;
 
-  const url = `https://graph.facebook.com/${input.graphVersion || 'v22.0'}/${input.pixelId}/events?access_token=${encodeURIComponent(input.accessToken)}`;
+  const url = `https://graph.facebook.com/${input.graphVersion || 'v27.0'}/${input.pixelId}/events?access_token=${encodeURIComponent(input.accessToken)}`;
   const { data } = await fetchJson(url, { method: 'POST', body });
   return { eventsReceived: Number(data?.events_received || 0), fbtraceId: data?.fbtrace_id, messages: data?.messages };
 }

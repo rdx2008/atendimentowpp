@@ -1,5 +1,7 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Body, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { isUniqueViolation } from '@lead/database';
+import { googlePlatformAppFromEnv, listGoogleConversionActions, resolveGoogleAdsCredentials, type StoredGoogleCredentials } from '@lead/integrations';
+import { ENV, Env } from '../config/env';
 import { AdSyncJob, conversionMappingSchema, createAdAccountSchema, createIntegrationSchema, QUEUES } from '@lead/shared';
 import { z } from 'zod';
 import type { TenantUser } from '../common/auth-user';
@@ -38,6 +40,7 @@ export class IntegrationsController {
     private readonly secrets: SecretsService,
     private readonly audit: AuditService,
     private readonly queues: QueueService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   @Get('integrations')
@@ -145,6 +148,21 @@ export class IntegrationsController {
     } catch (err) {
       if (isUniqueViolation(err)) throw new BadRequestException('Conta de anúncios já cadastrada');
       throw err;
+    }
+  }
+
+  /** Ações de conversão da conta Google Ads (para escolher no mapeamento, sem colar resource name). */
+  @Get('ad-accounts/:id/conversion-actions')
+  async conversionActions(@CurrentUser() u: TenantUser, @Param('id', ParseUUIDPipe) id: string) {
+    const acc = await this.db.tenant(u.tenantId, (tx) => tx.adAccount.findFirst({ where: { id } }));
+    if (!acc) throw new NotFoundException();
+    if (acc.platform !== 'GOOGLE_ADS') throw new BadRequestException('Disponível apenas para contas Google Ads');
+    try {
+      const stored = this.secrets.decryptJson<StoredGoogleCredentials>(acc.credentialsEnc);
+      const creds = resolveGoogleAdsCredentials(stored, googlePlatformAppFromEnv(this.env as unknown as Record<string, string | undefined>));
+      return await listGoogleConversionActions(creds, acc.externalAccountId, this.env.GOOGLE_ADS_API_VERSION);
+    } catch (err: any) {
+      throw new BadGatewayException(`Google Ads: ${String(err?.message || err).slice(0, 300)}`);
     }
   }
 

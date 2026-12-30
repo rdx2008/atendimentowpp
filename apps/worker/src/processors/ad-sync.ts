@@ -1,5 +1,13 @@
 import type { Job } from 'bullmq';
-import { fetchGoogleCampaignMetrics, fetchMetaCampaignInsights, GoogleAdsCredentials, type CampaignDailyMetric } from '@lead/integrations';
+import {
+  fetchGoogleCampaignMetrics,
+  fetchMetaCampaignInsights,
+  googlePlatformAppFromEnv,
+  IntegrationError,
+  resolveGoogleAdsCredentials,
+  type CampaignDailyMetric,
+  type StoredGoogleCredentials,
+} from '@lead/integrations';
 import { queueJobId, type AdSyncJob } from '@lead/shared';
 import type { WorkerContext } from '../context';
 
@@ -15,6 +23,9 @@ export async function processAdSync(ctx: WorkerContext, job: Job<AdSyncJob>) {
   const since = new Date(Date.now() - (job.data.days ?? 3) * 86400000);
   const started = Date.now();
   try {
+    if (account.credentialsExpireAt && account.credentialsExpireAt < new Date()) {
+      throw new IntegrationError('Conexão expirada: reconecte a conta em Integrações → Anúncios', 401, null, false);
+    }
     const creds = ctx.secrets.decryptJson<Record<string, string>>(account.credentialsEnc);
     let rows: CampaignDailyMetric[];
     if (account.platform === 'META_ADS') {
@@ -24,9 +35,11 @@ export async function processAdSync(ctx: WorkerContext, job: Job<AdSyncJob>) {
         since: iso(since),
         until: iso(until),
         graphVersion: process.env.META_GRAPH_VERSION,
+        appSecret: process.env.META_APP_SECRET || undefined,
       });
     } else {
-      rows = await fetchGoogleCampaignMetrics(creds as unknown as GoogleAdsCredentials, account.externalAccountId, iso(since), iso(until), process.env.GOOGLE_ADS_API_VERSION);
+      const google = resolveGoogleAdsCredentials(creds as unknown as StoredGoogleCredentials, googlePlatformAppFromEnv(process.env));
+      rows = await fetchGoogleCampaignMetrics(google, account.externalAccountId, iso(since), iso(until), process.env.GOOGLE_ADS_API_VERSION);
     }
 
     await ctx.tenant(

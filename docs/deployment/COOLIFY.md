@@ -17,7 +17,7 @@ Este guia leva a plataforma do repositório Git até produção num servidor com
 1. No Coolify: **Projects → (seu projeto) → Environment `production` → + New**.
 2. Origem do código:
    - **GitHub App** (recomendado): conecte a conta `rdx2008` e escolha o repositório `atendimentowpp`. Com isso o Coolify **faz deploy sozinho a cada `git push`** na branch `main` (opção *Auto Deploy*, ligada por padrão).
-   - **Public Repository**: cole `https://github.com/rdx2008/atendimentowpp`. Funciona, mas sem deploy automático no push (use o webhook da seção 10).
+   - **Public Repository**: cole `https://github.com/rdx2008/atendimentowpp`. Funciona, mas sem deploy automático no push (use o webhook da seção 12).
 3. Branch: `main`. **Build Pack: `Docker Compose`**. Arquivo: `/docker-compose.yml`.
 4. Salve. O Coolify lê o compose e lista os serviços: `postgres`, `redis`, `minio`, `migrate`, `api`, `worker`, `web` e `backup`. A Evolution API **não** faz parte da stack: o sistema usa a sua instalação já existente.
 
@@ -70,7 +70,9 @@ O SSL (Let's Encrypt) é emitido pelo proxy do Coolify, e as URLs internas acomp
 
 | Variável | Para quê |
 |---|---|
-| `META_APP_SECRET` | WhatsApp Cloud API oficial |
+| `META_APP_SECRET` | WhatsApp Cloud API oficial e login com Facebook (seção 9) |
+| `META_APP_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN` | Botões "Conectar com Facebook/Google" para contas de anúncio (seção 9) |
+| `GOOGLE_ADS_API_VERSION`, `META_GRAPH_VERSION` | Versões das APIs (padrão `v26` e `v27.0`). Atualize quando o Google/Meta anunciarem a desativação da versão em uso |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_REGION` | Backup diário fora da VPS (recomendado) |
 | `EVOLUTION_WEBHOOK_BASE_URL` | Endereço que a Evolution usa para chamar a `api` (padrão: o domínio público da `api`) |
 | `MINIO_IMAGE` | Imagem S3 interna (padrão `pgsty/minio`, fork da MinIO) |
@@ -125,7 +127,35 @@ A plataforma fala com a sua Evolution por `EVOLUTION_API_URL`, e ela entrega os 
 
 Para gestão de consentimento (modo `REQUIRED`), chame `window.leadPlatform.consent(true)` quando o visitante aceitar.
 
-## 9. Domínio próprio de uma empresa (opcional)
+## 9. Login com Google e Facebook para contas de anúncio
+
+Com isso configurado, cada empresa conecta o Google Ads e o Meta Ads clicando em **Conectar com Google** / **Conectar com Facebook** em **Integrações → Anúncios**, sem copiar tokens. A configuração abaixo é feita **uma única vez, por você**, para a plataforma inteira. Sem ela, os botões aparecem desativados e continua disponível a conexão manual (avançado).
+
+### 9.1 Google Ads
+
+1. **Developer token** (obrigatório para qualquer uso da API do Google Ads):
+   - Crie (ou use) uma **conta de administrador (MCC)** do Google Ads em ads.google.com.
+   - Na MCC: **Administrador → Central de API** → copie o *developer token* e solicite o acesso **Basic Access** (formulário do Google; leva alguns dias). Até a aprovação, o token só funciona com **contas de teste**.
+2. **App OAuth** em console.cloud.google.com:
+   - Crie um projeto e ative a **Google Ads API** (APIs e serviços → Biblioteca).
+   - **Tela de consentimento OAuth**: tipo *Externo*, nome da plataforma, e-mail de suporte, domínio do painel e links de política de privacidade/termos. Adicione o escopo `https://www.googleapis.com/auth/adwords`.
+   - **Credenciais → Criar credenciais → ID do cliente OAuth → Aplicativo da Web**. Em *URIs de redirecionamento autorizados*, cole a URL mostrada no painel (Integrações → Anúncios, visível para o Super Admin), que é `<domínio da api>/api/v1/ad-oauth/google/callback`.
+   - Publique o app e solicite a **verificação do Google** (o escopo do Google Ads é sensível). Enquanto não for verificado, os usuários veem o aviso "app não verificado" e há limite de 100 usuários.
+3. No Coolify, defina e faça **Redeploy**: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN`.
+
+Ao conectar, a plataforma lista as contas acessíveis pelo login (incluindo as contas-clientes de uma MCC) e a empresa escolhe quais usar. Na aba **Destinos de conversão**, as ações de conversão da conta aparecem para escolha; só ações do tipo **Importação de cliques** recebem as conversões enviadas.
+
+### 9.2 Meta Ads
+
+1. Em developers.facebook.com → **Meus apps → Criar app** → tipo **Empresa**, vinculado ao seu Business Manager.
+2. Adicione o produto **Login do Facebook para Empresas** (ou Login do Facebook) e, em *URIs de redirecionamento do OAuth válidos*, cole `<domínio da api>/api/v1/ad-oauth/meta/callback`.
+3. Em **Configurações do app → Básico**: copie o *ID do app* e a *Chave secreta*; preencha domínio, política de privacidade e termos. Recomendado: ative **Exigir chave secreta do app** (a plataforma já envia o `appsecret_proof`).
+4. Solicite no **App Review** a permissão `ads_read` (Acesso Avançado) e faça a **Verificação da empresa**. Antes disso, só administradores/testadores do app conseguem conectar.
+5. No Coolify, defina e faça **Redeploy**: `META_APP_ID` e `META_APP_SECRET` (a mesma chave secreta usada na assinatura dos webhooks da Cloud API, se for o mesmo app).
+
+> O acesso obtido pelo login com Facebook dura cerca de **60 dias**. O painel avisa quando está perto de expirar; basta clicar em **Reconectar**.
+
+## 10. Domínio próprio de uma empresa (opcional)
 
 Cada empresa pode, se quiser, acessar o painel por um endereço dela (ex.: `painel.empresa.com.br`), com o logo e a cor da marca. Quem não configurar continua usando o endereço principal.
 
@@ -143,7 +173,7 @@ Com o domínio ativo:
 
 > O redeploy reinicia os serviços da stack por alguns segundos: prefira ativar domínios novos em horário de pouco uso. Logo e cor podem ser usados sem domínio próprio.
 
-## 10. Backups
+## 11. Backups
 
 Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente às 04:00 UTC (`BACKUP_CRON`).
 
@@ -151,7 +181,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 - Restaurar: pare `api` e `worker`, rode `restore.sh db-AAAAMMDDTHHMMSSZ.dump.enc` e depois **redeploy** (o `migrate` reaplica papéis e permissões).
 - **Teste a restauração todo mês** num ambiente de homologação.
 
-## 11. Homologação e desenvolvimento
+## 12. Homologação e desenvolvimento
 
 - Crie o environment **staging** no mesmo projeto do Coolify apontando para a branch `develop`, com domínios próprios (`app.staging…`, `api.staging…`). Cada environment tem banco, volumes e segredos próprios.
 - Com 8 GB de RAM, prefira homologação numa VPS separada (veja a brecha A16 em `docs/ANALISE-DE-ESCOPO.md`).
@@ -159,7 +189,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
   - **GitHub App do Coolify** (mais simples): cada `git push` na `main` dispara o deploy.
   - **Depois do CI** (mais seguro): desligue o *Auto Deploy* no Coolify e crie no GitHub os secrets `COOLIFY_WEBHOOK_URL` (Deploy Webhook do recurso) e `COOLIFY_TOKEN` (API token do Coolify). O workflow `.github/workflows/ci.yml` faz build, testes (incluindo o isolamento por RLS), sobe a stack completa do `docker-compose.yml` para testá-la e só então dispara o deploy.
 
-## 12. Solução de problemas
+## 13. Solução de problemas
 
 | Sintoma | Causa provável |
 |---|---|
@@ -170,6 +200,8 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 | QR lido, mas o status não muda / mensagens não chegam | A sua Evolution não alcança o domínio da `api`: teste o acesso de dentro dela ou ajuste `EVOLUTION_WEBHOOK_BASE_URL` |
 | Mídias recebidas não abrem | `DATABASE_SAVE_DATA_NEW_MESSAGE` desligado na sua Evolution |
 | Domínio próprio fica em "Aguardando DNS" | O CNAME/A ainda não propagou ou aponta para outro lugar: confira o valor mostrado na tela |
+| "Conectar com Google" volta com erro ao concluir | Developer token sem *Basic Access* lendo conta real, ou URI de redirecionamento diferente da cadastrada no Google Cloud |
+| "Conectar com Facebook" não lista contas | O usuário não tem acesso às contas no Business Manager, ou o app ainda não tem `ads_read` aprovado |
 | Domínio fica em "Aguardando ativação" | O domínio ainda não está no campo *Domains* do serviço `web` no Coolify, ou falta o redeploy |
 | Webhook da Meta retorna 401 | `META_APP_SECRET` errado |
 | Tracker retorna 403 "Origem não autorizada" | Domínio do site diferente do cadastrado: adicione em *Domínios permitidos* |

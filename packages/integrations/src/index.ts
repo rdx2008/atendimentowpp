@@ -6,5 +6,7 @@ export * from './whatsapp/evolution';
 export * from './whatsapp/factory';
 export * from './meta/capi';
 export * from './meta/marketing';
+export * from './meta/oauth';
 export * from './google/ads';
+export * from './google/oauth';
 export * from './google/ga4';

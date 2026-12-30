@@ -102,6 +102,18 @@ function assert(cond, msg) {
   }
   assert(stored && stored.processingStatus === 'PROCESSED', `worker processa o evento de rastreamento (${stored ? stored.processingStatus : 'não gravado'})`);
 
+  // ---------------- login com Google/Facebook (sem apps configurados no teste)
+  const prov = await call('GET', '/ad-oauth/providers', { token: t });
+  assert(prov.google.enabled === false && prov.google.missing.includes('GOOGLE_ADS_DEVELOPER_TOKEN'), 'informa o que falta para o login com Google');
+  assert(prov.meta.redirectUri.endsWith('/api/v1/ad-oauth/meta/callback'), 'informa a URL de retorno da Meta');
+  await call('POST', '/ad-oauth/google/start', { token: t, expect: [400] });
+  assert(true, 'recusa iniciar login sem app configurado');
+  const cb = await fetch(`${BASE}/ad-oauth/google/callback?state=${'x'.repeat(40)}&code=abc`, { redirect: 'manual' });
+  const loc = cb.headers.get('location') || '';
+  assert(cb.status === 302 && loc.includes('oauth_error=expired'), 'retorno com state inválido volta ao painel com erro');
+  await call('GET', `/ad-oauth/pending/${'y'.repeat(40)}`, { token: t, expect: [404] });
+  assert(true, 'conexão pendente inexistente responde 404');
+
   console.log('API: todos os testes passaram.');
 })().catch((err) => {
   console.error(err.message || err);

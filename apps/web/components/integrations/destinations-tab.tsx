@@ -3,12 +3,12 @@
 import * as React from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { Plus, RotateCcw, Send, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react';
 import { INTERNAL_EVENTS } from '@lead/shared';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import { DELIVERY_STATE_LABELS, INTERNAL_EVENT_LABELS, PLATFORM_LABELS } from '@/lib/labels';
-import type { ConversionEvent, Paged } from '@/lib/types';
+import type { ConversionEvent, GoogleConversionAction, IntegrationConfig, IntegrationsOverview, Paged } from '@/lib/types';
 import { qs } from '@/lib/utils';
 import {
   Alert,
@@ -35,7 +35,7 @@ import {
   TR,
 } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
-import type { IntegrationConfig, IntegrationsOverview } from './ads-tab';
+import { formatAdAccountId } from './ad-oauth-dialog';
 
 type Provider = IntegrationConfig['provider'];
 
@@ -151,7 +151,7 @@ function IntegrationDialog({ open, onClose, overview, onCreated }: { open: boole
               <option value="">{googleAccounts.length ? 'Selecione' : 'Conecte uma conta Google Ads na aba Anúncios'}</option>
               {googleAccounts.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.accountName || a.externalAccountId}
+                  {a.accountName ? `${a.accountName} (${formatAdAccountId(a.platform, a.externalAccountId)})` : formatAdAccountId(a.platform, a.externalAccountId)}
                 </option>
               ))}
             </Select>
@@ -172,15 +172,61 @@ function IntegrationDialog({ open, onClose, overview, onCreated }: { open: boole
   );
 }
 
+/** Tipos de ação de conversão do Google Ads (ConversionActionType). */
+const CONVERSION_ACTION_TYPE_LABELS: Record<string, string> = {
+  UPLOAD_CLICKS: 'Importação de cliques',
+  UPLOAD_CALLS: 'Importação de chamadas',
+  WEBPAGE: 'Página da web',
+  WEBPAGE_CODELESS: 'Página da web (sem código)',
+  AD_CALL: 'Chamadas do anúncio',
+  WEBSITE_CALL: 'Chamadas do site',
+  CLICK_TO_CALL: 'Clique para ligar',
+  GOOGLE_ANALYTICS_4_CUSTOM: 'Google Analytics 4',
+  GOOGLE_ANALYTICS_4_PURCHASE: 'Google Analytics 4 (compra)',
+  STORE_SALES: 'Vendas na loja',
+  STORE_SALES_DIRECT_UPLOAD: 'Vendas na loja (importação)',
+  SALESFORCE: 'Salesforce',
+  FLOODLIGHT_ACTION: 'Floodlight',
+  FLOODLIGHT_TRANSACTION: 'Floodlight (transação)',
+};
+
+const actionTypeLabel = (t: string) => CONVERSION_ACTION_TYPE_LABELS[t] ?? t;
+
+/** Ações de conversão da conta Google Ads do destino (somente GOOGLE_ADS_CONVERSIONS). */
+function useConversionActions(integration: IntegrationConfig) {
+  const adAccountId = integration.provider === 'GOOGLE_ADS_CONVERSIONS' ? integration.configJson?.adAccountId : undefined;
+  return useSWR<GoogleConversionAction[]>(adAccountId ? `/ad-accounts/${adAccountId}/conversion-actions` : null, {
+    shouldRetryOnError: false,
+    revalidateIfStale: false,
+  });
+}
+
+/** Nome do evento mapeado; para Google Ads mostra o nome da ação de conversão quando disponível. */
+function MappedExternalName({ integration, externalName }: { integration: IntegrationConfig; externalName: string }) {
+  const { data } = useConversionActions(integration);
+  const action = data?.find((a) => a.resourceName === externalName);
+  if (!action) return <code className="min-w-0 flex-1 truncate text-xs">{externalName}</code>;
+  return (
+    <span className="min-w-0 flex-1 truncate" title={externalName}>
+      {action.name} <span className="text-xs text-muted-foreground">· {actionTypeLabel(action.type)}</span>
+    </span>
+  );
+}
+
 function MappingForm({ integration, onCreated }: { integration: IntegrationConfig; onCreated: () => void }) {
   const toast = useToast();
   const [internalEvent, setInternalEvent] = React.useState<string>(INTERNAL_EVENTS[1]);
   const [externalName, setExternalName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const help = MAPPING_HELP[integration.provider];
+  const isGoogle = integration.provider === 'GOOGLE_ADS_CONVERSIONS';
+  const actions = useConversionActions(integration);
+  const uploadable = actions.data?.filter((a) => a.uploadable).length ?? 0;
+  // Lista de ações quando a API do Google respondeu; senão volta ao campo de texto (resource name).
+  const useActionSelect = isGoogle && !actions.error && (actions.isLoading || uploadable > 0);
 
   async function submit() {
-    if (externalName.trim().length < 2) return toast.error('Informe o nome externo do evento');
+    if (externalName.trim().length < 2) return toast.error(useActionSelect ? 'Selecione a ação de conversão' : 'Informe o nome externo do evento');
     setBusy(true);
     try {
       await api.post('/integrations/mappings', { integrationId: integration.id, internalEvent, externalName: externalName.trim(), enabled: true });
@@ -204,12 +250,41 @@ function MappingForm({ integration, onCreated }: { integration: IntegrationConfi
             </option>
           ))}
         </Select>
-        <Input value={externalName} onChange={(e) => setExternalName(e.target.value)} placeholder={help.placeholder} aria-label="Evento na plataforma" />
+        {useActionSelect ? (
+          <Select value={externalName} onChange={(e) => setExternalName(e.target.value)} disabled={actions.isLoading} aria-label="Ação de conversão do Google Ads">
+            <option value="">{actions.isLoading ? 'Carregando ações de conversão...' : 'Selecione a ação de conversão'}</option>
+            {actions.data?.map((a) => (
+              <option key={a.resourceName} value={a.resourceName} disabled={!a.uploadable}>
+                {a.name} — {actionTypeLabel(a.type)}
+                {a.uploadable ? '' : ' (não recebe importação)'}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <Input value={externalName} onChange={(e) => setExternalName(e.target.value)} placeholder={help.placeholder} aria-label="Evento na plataforma" />
+        )}
         <Button size="md" onClick={() => void submit()} loading={busy}>
           <Plus className="h-4 w-4" /> Mapear
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">{help.help}</p>
+      {isGoogle && actions.error && (
+        <p className="text-xs text-amber-700">Não foi possível carregar as ações de conversão ({errorMessage(actions.error)}). Informe o resource name manualmente.</p>
+      )}
+      {isGoogle && actions.data && uploadable === 0 && (
+        <p className="text-xs text-amber-700">
+          Nenhuma ação do tipo &quot;Importação de cliques&quot; nesta conta. Crie uma no Google Ads (Metas › Conversões) ou informe o resource name manualmente.
+        </p>
+      )}
+      {useActionSelect ? (
+        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>Só ações do tipo &quot;Importação de cliques&quot; recebem conversões.</span>
+          <button type="button" className="inline-flex items-center gap-1 text-primary hover:underline" onClick={() => void actions.mutate()} disabled={actions.isValidating}>
+            <RefreshCw className={actions.isValidating ? 'h-3 w-3 animate-spin' : 'h-3 w-3'} /> Atualizar lista
+          </button>
+        </p>
+      ) : (
+        <p className="text-xs text-muted-foreground">{help.help}</p>
+      )}
     </div>
   );
 }
@@ -403,7 +478,7 @@ export function DestinationsTab({ canReports }: { canReports: boolean }) {
                       <li key={m.id} className="flex items-center gap-2 text-sm">
                         <span className="font-medium">{INTERNAL_EVENT_LABELS[m.internalEvent] ?? m.internalEvent}</span>
                         <span className="text-muted-foreground">→</span>
-                        <code className="min-w-0 flex-1 truncate text-xs">{m.externalName}</code>
+                        <MappedExternalName integration={i} externalName={m.externalName} />
                         {!m.enabled && <Badge>Desativado</Badge>}
                         <button
                           type="button"

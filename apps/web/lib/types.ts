@@ -107,6 +107,99 @@ export interface CustomDomainsOverview {
   dns: { cnameTarget: string; ips: string[] };
 }
 
+// ------------------------------------------- integrações / contas de anúncio
+export type AdPlatform = 'GOOGLE_ADS' | 'META_ADS';
+/** Provedor do login OAuth das contas de anúncio (rota /ad-oauth/:provider). */
+export type AdOAuthProvider = 'google' | 'meta';
+
+export interface AdAccount {
+  id: string;
+  platform: AdPlatform;
+  externalAccountId: string;
+  accountName: string | null;
+  currency: string;
+  connectionStatus: string;
+  statusReason: string | null;
+  lastSyncAt: string | null;
+  createdAt: string;
+  /** OAUTH = conectada pelo login Google/Facebook; MANUAL = credenciais coladas. */
+  authMethod: 'OAUTH' | 'MANUAL';
+  /** Quando as credenciais deixam de valer (token de longa duração da Meta). */
+  credentialsExpireAt: string | null;
+  /** E-mail Google ou nome no Facebook de quem fez o login. */
+  connectedIdentity: string | null;
+  connectedAt: string | null;
+  connectedBy: string | null;
+}
+
+export interface IntegrationConfig {
+  id: string;
+  provider: 'GA4' | 'META_CAPI' | 'GOOGLE_ADS_CONVERSIONS';
+  name: string;
+  configJson: Record<string, string>;
+  status: 'ACTIVE' | 'INACTIVE' | 'ERROR';
+  statusReason: string | null;
+  lastSyncAt: string | null;
+  lastSuccessAt: string | null;
+  createdAt: string;
+}
+
+export interface ConversionMapping {
+  id: string;
+  integrationId: string;
+  internalEvent: string;
+  externalName: string;
+  enabled: boolean;
+}
+
+export interface IntegrationsOverview {
+  integrations: IntegrationConfig[];
+  adAccounts: AdAccount[];
+  mappings: ConversionMapping[];
+}
+
+export interface AdOAuthProviderStatus {
+  enabled: boolean;
+  /** Variáveis de ambiente que faltam configurar na plataforma. */
+  missing: string[];
+  /** URL de retorno a cadastrar no app do Google Cloud / Meta. */
+  redirectUri: string;
+}
+
+/** GET /ad-oauth/providers */
+export type AdOAuthProviders = Record<AdOAuthProvider, AdOAuthProviderStatus>;
+
+export interface AdOAuthPendingAccount {
+  externalAccountId: string;
+  name: string | null;
+  currency: string | null;
+  alreadyConnected: boolean;
+  warning?: string;
+  testAccount?: boolean;
+  /** Google: MCC usado para acessar a conta. */
+  loginCustomerId?: string;
+  /** Meta: 1 = ativa. */
+  accountStatus?: number | null;
+  businessName?: string | null;
+}
+
+/** GET /ad-oauth/pending/:id */
+export interface AdOAuthPending {
+  provider: AdOAuthProvider;
+  identity: string | null;
+  expiresAt: string | null;
+  accounts: AdOAuthPendingAccount[];
+}
+
+/** GET /ad-accounts/:id/conversion-actions (Google Ads). */
+export interface GoogleConversionAction {
+  resourceName: string;
+  name: string;
+  type: string;
+  category: string | null;
+  uploadable: boolean;
+}
+
 export interface Contact {
   id: string;
   name: string | null;

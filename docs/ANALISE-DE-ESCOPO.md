@@ -47,7 +47,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 | A8 | "Restrição de acesso às conversas" sem regra | ✅ Agente vê só as conversas atribuídas a ele e a fila; gestor vê tudo. Vale para a API e para as salas do Socket.IO. Assumir conversa é atômico. |
 | A9 | Socket.IO não escala entre réplicas, e o worker não consegue emitir eventos | ✅ Adapter Redis na API e `redis-emitter` no worker. |
 | A10 | Hash e base legal dos dados enviados a Meta e Google | ✅ SHA-256 com a normalização que cada plataforma exige. Modo de consentimento no tracker: `REQUIRED` não grava cookie nem envia evento antes do aceite. ⏳ Jurídico: a plataforma é **operadora** (LGPD) e precisa de DPA com cada cliente. |
-| A11 | Google Ads: developer token, MCC, janela de 90 dias, versão da API | ✅ `login-customer-id`, `orderId` = event_id (dedup), cliques com mais de 90 dias ignorados, Enhanced Conversions sem gclid e versão por variável de ambiente. ⏳ Aprovação do developer token (Basic Access) e fluxo OAuth. |
+| A11 | Google Ads: developer token, MCC, janela de 90 dias, versão da API | ✅ `login-customer-id`, `orderId` = event_id (dedup), cliques com mais de 90 dias ignorados, Enhanced Conversions sem gclid e versão por variável de ambiente. ✅ Fluxo OAuth ("Conectar com Google") com PKCE, listagem das contas acessíveis e das contas-clientes de MCC, e escolha das ações de conversão. Versão da API atualizada para v26 (a v21 foi desativada pelo Google). ⏳ Aprovação do developer token (Basic Access) e verificação do app OAuth. |
 | A12 | Meta CAPI: janela de 7 dias e `action_source` correto | ✅ `business_messaging` + `ctwa_clid` para Click-to-WhatsApp; eventos com mais de 7 dias são ignorados. |
 | A13 | GA4 Measurement Protocol não valida nada e precisa de `client_id` | ✅ O status máximo é SENT, nunca ACCEPTED (o painel diferencia). O tracker captura o `_ga`. |
 | A14 | Verificação 5 (navegação automatizada) exige navegador headless | ⏳ Exige um serviço Playwright à parte (~1 GB de RAM). Hoje aparece explicitamente como `NOT_CONFIGURED`, nunca como OK falso. |
@@ -85,6 +85,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 |---|---|
 | Etiquetas de lead | ✅ Etiquetas por empresa (nome e cor), aplicadas em leads, com filtro na lista e exibição no funil. Isoladas por RLS, com teste automatizado. |
 | Marca da empresa | ✅ Logo (PNG/JPG/WEBP até 1 MB, SVG recusado por segurança) e cor principal aplicados no painel e no login. |
+| Login com Google e Facebook para contas de anúncio | ✅ OAuth com o app da plataforma (configurado uma vez), escolha das contas após o login, reconexão, aviso de expiração do token da Meta (~60 dias) e `appsecret_proof`. Versões das APIs atualizadas (Google Ads v26, Meta v27.0). ⏳ Aprovações: Basic Access do developer token, verificação do app Google e App Review da Meta (`ads_read`). |
 | Domínio próprio (opcional) | ✅ Cadastro pela empresa, prova de propriedade por registro TXT, verificação automática de DNS e de roteamento HTTPS, login restrito aos usuários da empresa naquele domínio e origem liberada para o tempo real. ⏳ A ativação no Coolify é manual (colar a lista em *Domains* e fazer redeploy). Automatizar pela API do Coolify exige redeploy da stack a cada domínio novo. |
 
 ## 5. Pendências que dependem de terceiros ou de decisão

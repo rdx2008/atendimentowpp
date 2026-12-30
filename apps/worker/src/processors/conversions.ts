@@ -1,13 +1,6 @@
 import type { Job } from 'bullmq';
 import type { DeliveryState, IntegrationConfig, LeadAttribution } from '@lead/database';
-import {
-  GoogleAdsCredentials,
-  IntegrationError,
-  redact,
-  sendCapiEvent,
-  sendGa4Event,
-  uploadGoogleClickConversion,
-} from '@lead/integrations';
+import { IntegrationError, redact, sendCapiEvent, sendGa4Event, uploadGoogleClickConversion, googlePlatformAppFromEnv, resolveGoogleAdsCredentials, type StoredGoogleCredentials } from '@lead/integrations';
 import { ConversionJob, REALTIME_EVENTS, tenantAdminRoom } from '@lead/shared';
 import type { WorkerContext } from '../context';
 
@@ -181,7 +174,13 @@ async function deliver(
     case 'GOOGLE_ADS_CONVERSIONS': {
       const adAccount = await ctx.tenant(integration.tenantId, (tx) => tx.adAccount.findFirst({ where: { id: config.adAccountId } }));
       if (!adAccount) return { state: 'REJECTED', reason: 'Conta Google Ads da integração não existe mais' };
-      const gc = ctx.secrets.decryptJson<GoogleAdsCredentials>(adAccount.credentialsEnc);
+      if (adAccount.credentialsExpireAt && adAccount.credentialsExpireAt < new Date()) {
+        return { state: 'REJECTED', reason: 'Conexão com o Google Ads expirada: reconecte a conta em Integrações' };
+      }
+      const gc = resolveGoogleAdsCredentials(
+        ctx.secrets.decryptJson<StoredGoogleCredentials>(adAccount.credentialsEnc),
+        googlePlatformAppFromEnv(process.env),
+      );
       const click = pick(attrs, 'gclid') || pick(attrs, 'gbraid') || pick(attrs, 'wbraid');
       if (click && (Date.now() - click.at.getTime()) / 86400000 > GOOGLE_CLICK_WINDOW_DAYS) {
         return { state: 'SKIPPED', reason: 'Clique com mais de 90 dias' };

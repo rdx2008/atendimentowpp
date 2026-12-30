@@ -9,6 +9,8 @@ import { DestinationsTab } from '@/components/integrations/destinations-tab';
 import { WhatsAppTab } from '@/components/integrations/whatsapp-tab';
 import { PageHeader, PageLoader, Tabs } from '@/components/ui';
 
+const TAB_ALIASES: Record<string, string> = { anuncios: 'ads' };
+
 function Integrations() {
   const { can } = useAuth();
   const router = useRouter();
@@ -22,7 +24,9 @@ function Integrations() {
     { value: 'destinos', label: 'Destinos de conversão', hidden: !canInt },
   ];
   const visible = items.filter((i) => !i.hidden).map((i) => i.value);
-  const requested = params.get('tab') || '';
+  const raw = params.get('tab') || '';
+  // "anuncios" é usado no retorno do login Google/Facebook (/integracoes?tab=anuncios&oauth=...).
+  const requested = TAB_ALIASES[raw] ?? raw;
   const tab = visible.includes(requested) ? requested : visible[0];
 
   return (

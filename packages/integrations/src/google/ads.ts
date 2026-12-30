@@ -95,7 +95,7 @@ export async function uploadGoogleClickConversion(c: GoogleAdsCredentials, input
     conversion.userIdentifiers = ids;
   }
 
-  const version = input.apiVersion || 'v21';
+  const version = input.apiVersion || 'v26';
   const { data } = await fetchJson(
     `https://googleads.googleapis.com/${version}/customers/${cleanId(input.customerId)}:uploadClickConversions`,
     {
@@ -116,7 +116,7 @@ export async function fetchGoogleCampaignMetrics(
   customerId: string,
   since: string,
   until: string,
-  apiVersion = 'v21',
+  apiVersion = 'v26',
 ): Promise<CampaignDailyMetric[]> {
   const token = await getGoogleAccessToken(c);
   const query = `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, segments.date,

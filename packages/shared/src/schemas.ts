@@ -287,6 +287,13 @@ export const createAdAccountSchema = z.object({
   credentials: z.record(z.string().max(2000)),
 });
 
+/** Contas escolhidas após o login com Google/Facebook (IDs numéricos, sem act_ nem hífens). */
+export const adOAuthConnectSchema = z.object({
+  externalAccountIds: z.array(z.string().regex(/^\d{3,25}$/)).min(1).max(50),
+});
+export const AD_OAUTH_PROVIDERS = ['google', 'meta'] as const;
+export type AdOAuthProvider = (typeof AD_OAUTH_PROVIDERS)[number];
+
 export const createIntegrationSchema = z.object({
   provider: z.enum(INTEGRATION_PROVIDERS),
   name: z.string().min(2).max(80),

@@ -69,6 +69,10 @@ describe.skipIf(!run)('Row Level Security', () => {
     await expect(app.query('SELECT password_hash FROM users LIMIT 1')).rejects.toThrow(/permission denied/i);
   });
 
+  it('app_user não acessa tokens de redefinição de senha e convite', async () => {
+    await expect(app.query('SELECT token_hash FROM auth_tokens LIMIT 1')).rejects.toThrow(/permission denied/i);
+  });
+
   it('auditoria é somente inserção', async () => {
     await expect(asTenant(tenantA, () => app.query('DELETE FROM audit_logs'))).rejects.toThrow(/permission denied/i);
   });

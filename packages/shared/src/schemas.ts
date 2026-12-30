@@ -54,7 +54,8 @@ export const createTenantSchema = z.object({
   owner: z.object({
     name: z.string().min(2).max(120),
     email: z.string().email().transform((v) => v.toLowerCase().trim()),
-    password: passwordSchema,
+    /** Opcional quando o SMTP está configurado: o proprietário recebe um convite por e-mail. */
+    password: passwordSchema.optional(),
   }),
 });
 export const updateTenantSchema = z.object({
@@ -68,6 +69,30 @@ export const updateTenantSchema = z.object({
 });
 
 // ---------- Usuários e equipes ----------
+// ---------- E-mail: senha, convite e notificações ----------
+export const forgotPasswordSchema = z.object({
+  email: z.string().email().max(255).transform((v) => v.toLowerCase().trim()),
+});
+export const resetPasswordSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: passwordSchema,
+});
+export const acceptInviteSchema = z.object({
+  token: z.string().min(20).max(200),
+  password: passwordSchema,
+  /** Permite ao convidado corrigir o próprio nome. */
+  name: z.string().trim().min(2).max(120).optional(),
+});
+export const tenantNotificationsSchema = z.object({
+  emailAlerts: z.boolean(),
+});
+
+// ---------- WhatsApp: código de pareamento (Evolution) ----------
+export const pairingCodeSchema = z.object({
+  /** Número do WhatsApp que será conectado, com DDD (o código só funciona nesse número). */
+  phoneNumber: z.string().trim().min(10).max(20),
+});
+
 export const createMemberSchema = z.object({
   name: z.string().min(2).max(120),
   email: z.string().email().transform((v) => v.toLowerCase().trim()),

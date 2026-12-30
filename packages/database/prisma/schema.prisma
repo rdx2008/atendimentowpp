@@ -34,6 +34,12 @@ enum TenantStatus {
   ARCHIVED
 }
 
+/// Token de uso único enviado por e-mail.
+enum AuthTokenType {
+  PASSWORD_RESET
+  INVITE
+}
+
 enum UserStatus {
   ACTIVE
   INVITED
@@ -279,6 +285,8 @@ model Tenant {
   planId                  String?             @map("plan_id") @db.Uuid
   /// Sobrescreve limites do plano para esta empresa.
   limitOverrides          Json?               @map("limit_overrides")
+  /// Alertas de monitoramento por e-mail para proprietários e admins.
+  notifyEmailAlerts       Boolean             @default(true) @map("notify_email_alerts")
   /// Política de retenção em dias (eventos de rastreamento / mensagens).
   retentionDays           Int                 @default(730) @map("retention_days")
   createdAt               DateTime            @default(now()) @map("created_at")
@@ -309,11 +317,31 @@ model User {
 
   memberships   TenantUser[]
   refreshTokens RefreshToken[]
+  authTokens    AuthToken[]
 
   @@map("users")
 }
 
 /// Refresh tokens opacos com rotação e detecção de reuso por família.
+/// Redefinição de senha e convite (link enviado por e-mail). Guarda só o hash do token.
+model AuthToken {
+  id             String        @id @default(uuid()) @db.Uuid
+  userId         String        @map("user_id") @db.Uuid
+  type           AuthTokenType
+  tokenHash      String        @unique @map("token_hash")
+  /// Empresa para a qual o usuário foi convidado (INVITE).
+  inviteTenantId String?       @map("invite_tenant_id") @db.Uuid
+  expiresAt      DateTime      @map("expires_at")
+  usedAt         DateTime?     @map("used_at")
+  createdBy      String?       @map("created_by") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("auth_tokens")
+}
+
 model RefreshToken {
   id           String    @id @default(uuid()) @db.Uuid
   userId       String    @map("user_id") @db.Uuid

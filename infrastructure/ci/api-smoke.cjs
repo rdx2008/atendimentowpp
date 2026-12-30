@@ -20,6 +20,32 @@ async function call(method, path, { token, body, expect = [200, 201], headers = 
   return data;
 }
 
+const MAILPIT = 'http://mailpit:8025/api/v1';
+
+/** Espera o e-mail mais recente para o destinatário e devolve o texto (Mailpit). */
+async function waitEmail(to, subjectRe, timeoutMs = 45000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const res = await fetch(`${MAILPIT}/search?query=${encodeURIComponent(`to:"${to}"`)}`);
+    if (res.ok) {
+      const list = await res.json();
+      const msg = (list.messages || []).find((m) => !subjectRe || subjectRe.test(m.Subject || ''));
+      if (msg) {
+        const full = await (await fetch(`${MAILPIT}/message/${msg.ID}`)).json();
+        return { subject: msg.Subject, text: [full.Text || '', full.HTML || ''].join('\n') };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  throw new Error(`E-mail para ${to} não chegou em ${timeoutMs / 1000}s`);
+}
+
+function tokenFrom(text, path) {
+  // Aceita "?token=" no texto e "?token=" / "&amp;"-escapado no HTML.
+  const m = new RegExp(path + '\\?token=([A-Za-z0-9_-]{20,200})').exec(text);
+  return m ? m[1] : null;
+}
+
 function assert(cond, msg) {
   if (!cond) throw new Error(`Falhou: ${msg}`);
   console.log(`ok - ${msg}`);
@@ -115,6 +141,55 @@ function assert(cond, msg) {
   assert(go.status === 302 && (go.headers.get('location') || '').includes('oauth_error=expired'), 'link de início inválido/expirado volta com erro');
   await call('GET', `/ad-oauth/pending/${'y'.repeat(40)}`, { token: t, expect: [404] });
   assert(true, 'conexão pendente inexistente responde 404');
+
+  // ---------------- e-mail: teste, redefinição de senha e convite (Mailpit)
+  const status = await call('GET', '/email/status', { token: t });
+  assert(status.enabled === true, 'envio de e-mail habilitado (SMTP configurado)');
+  await call('POST', '/email/test', { token: t });
+  const testMail = await waitEmail(ownerEmail);
+  assert(!!testMail.subject, 'e-mail de teste entregue');
+
+  const forgot = await call('POST', '/auth/password/forgot', { body: { email: ownerEmail } });
+  assert(forgot.ok === true, 'pedido de redefinição sempre responde ok');
+  const unknown = await call('POST', '/auth/password/forgot', { body: { email: 'ninguem-smoke@example.com' } });
+  assert(unknown.ok === true, 'e-mail inexistente recebe a mesma resposta (sem revelar contas)');
+  const resetMail = await waitEmail(ownerEmail, /senha/i);
+  const resetToken = tokenFrom(resetMail.text, 'redefinir-senha');
+  assert(!!resetToken, 'e-mail de redefinição traz o link com token');
+  const newPassword = 'NovaSenhaForte98765';
+  await call('POST', '/auth/password/reset', { body: { token: resetToken, password: newPassword } });
+  await call('POST', '/auth/password/reset', { body: { token: resetToken, password: 'OutraSenha12345' }, expect: [400] });
+  assert(true, 'link de redefinição é de uso único');
+  await call('POST', '/auth/login', { body: { email: ownerEmail, password: ownerPassword }, expect: [401] });
+  const relogin = await call('POST', '/auth/login', { body: { email: ownerEmail, password: newPassword } });
+  assert(!!relogin.accessToken, 'login com a nova senha (a antiga deixa de valer)');
+  const t2 = relogin.accessToken;
+
+  const inviteEmail = `convidado-${Date.now()}@example.com`;
+  const added = await call('POST', '/members', { token: t2, body: { name: 'Convidado Smoke', email: inviteEmail, role: 'AGENT' } });
+  assert(added.invited === true, 'membro sem senha recebe convite por e-mail');
+  const members = await call('GET', '/members', { token: t2 });
+  assert(members.some((m) => m.invitePending === true), 'lista de membros mostra convite pendente');
+  const inviteMail = await waitEmail(inviteEmail, /convite|convidad/i);
+  const inviteToken = tokenFrom(inviteMail.text, 'convite');
+  assert(!!inviteToken, 'e-mail de convite traz o link com token');
+  const inv = await call('GET', `/auth/invite/${inviteToken}`);
+  assert(inv.email === inviteEmail && inv.tenantName === 'Empresa Smoke', 'convite mostra empresa e e-mail');
+  await call('POST', '/auth/invite/accept', { body: { token: inviteToken, password: 'SenhaConvidado123' } });
+  const invitedLogin = await call('POST', '/auth/login', { body: { email: inviteEmail, password: 'SenhaConvidado123' } });
+  assert(!!invitedLogin.accessToken, 'convidado define a senha e entra na empresa');
+  await call('POST', '/auth/invite/accept', { body: { token: inviteToken, password: 'SenhaConvidado456' }, expect: [400, 404] });
+  assert(true, 'convite é de uso único');
+
+  // ---------------- WhatsApp: código de pareamento (validação; sem número real)
+  const wa = await call('POST', '/whatsapp/accounts', { token: t2, body: { provider: 'EVOLUTION', name: 'Número Smoke' } });
+  const waId = (wa.account && wa.account.id) || wa.id;
+  assert(!!waId, 'cria conexão WhatsApp via Evolution');
+  await call('POST', `/whatsapp/accounts/${waId}/pairing-code`, { token: t2, body: { phoneNumber: 'abcdefghijk' }, expect: [400] });
+  assert(true, 'código de pareamento recusa número inválido');
+
+  const notif = await call('PATCH', '/tenant/notifications', { token: t2, body: { emailAlerts: false } });
+  assert(notif.emailAlerts === false, 'empresa desliga alertas por e-mail');
 
   console.log('API: todos os testes passaram.');
 })().catch((err) => {

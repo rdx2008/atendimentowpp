@@ -3,6 +3,7 @@ import type { DeliveryState, IntegrationConfig, LeadAttribution } from '@lead/da
 import { IntegrationError, redact, sendCapiEvent, sendGa4Event, uploadGoogleClickConversion, googlePlatformAppFromEnv, resolveGoogleAdsCredentials, type StoredGoogleCredentials } from '@lead/integrations';
 import { ConversionJob, REALTIME_EVENTS, tenantAdminRoom } from '@lead/shared';
 import type { WorkerContext } from '../context';
+import { sendTenantAlert } from './emails';
 
 const GOOGLE_CLICK_WINDOW_DAYS = 90;
 
@@ -120,6 +121,12 @@ export async function processConversion(ctx: WorkerContext, job: Job<ConversionJ
       ctx.emit([tenantAdminRoom(tenantId)], REALTIME_EVENTS.ALERT, {
         level: 'error',
         message: `Conversão ${ev.eventName} rejeitada por ${integration.name}: ${outcome.reason}`,
+      });
+      await sendTenantAlert(ctx, tenantId, {
+        key: `conv-${integration.id}`,
+        title: 'Conversões rejeitadas',
+        items: [`${integration.name}: conversão ${ev.eventName} rejeitada — ${outcome.reason ?? 'motivo não informado'}`],
+        path: '/integracoes?tab=destinos',
       });
     }
   }

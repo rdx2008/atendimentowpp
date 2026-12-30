@@ -90,10 +90,21 @@ export type NormalizedEvent =
   | { kind: 'qrcode'; base64: string; pairingCode?: string | null }
   | { kind: 'ignored'; reason: string };
 
+export interface ConnectOptions {
+  /**
+   * Conectar por código de pareamento em vez de QR Code (Evolution): número do
+   * WhatsApp que será conectado, só dígitos com DDI (ex.: 5511987654321).
+   */
+  pairingPhone?: string;
+}
+
 export interface ConnectResult {
   status: ConnectionStatus;
   qrCodeBase64?: string | null;
+  /** Código de 8 caracteres para "Conectar com número de telefone" (Evolution). */
   pairingCode?: string | null;
+  /** Motivo informado pela Evolution quando o WhatsApp recusou gerar o código. */
+  pairingCodeError?: string | null;
   phoneNumber?: string | null;
   /** Credenciais geradas pelo provedor (ex.: apikey da instância Evolution). */
   credentials?: Record<string, string>;
@@ -111,7 +122,8 @@ export interface DownloadedMedia {
  */
 export interface WhatsAppProvider {
   readonly type: WhatsAppProviderType;
-  connect(account: ProviderAccount): Promise<ConnectResult>;
+  /** `opts.pairingPhone` só é usado pela Evolution; a Cloud API ignora. */
+  connect(account: ProviderAccount, opts?: ConnectOptions): Promise<ConnectResult>;
   getConnectionState(account: ProviderAccount): Promise<{ status: ConnectionStatus; phoneNumber?: string | null }>;
   disconnect(account: ProviderAccount): Promise<void>;
   remove(account: ProviderAccount): Promise<void>;

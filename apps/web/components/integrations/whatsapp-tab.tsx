@@ -12,7 +12,8 @@ import type { WhatsAppAccount } from '@/lib/types';
 import { ConnectionBadge } from '@/components/status';
 import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, ConfirmDialog, Dialog, EmptyState, Field, Input, PageLoader } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
-import { QrConnectDialog, UnofficialWarning } from './qr-connect-dialog';
+import { EvolutionConnectDialog } from './evolution-connect-dialog';
+import { UnofficialWarning } from './qr-connect-dialog';
 
 interface AccountsResponse {
   items: WhatsAppAccount[];
@@ -151,9 +152,9 @@ export function WhatsAppTab() {
           <CardHeader>
             <div>
               <CardTitle className="flex items-center gap-2">
-                <QrCode className="h-4 w-4 text-primary" /> Conectar via QR Code (Evolution API)
+                <QrCode className="h-4 w-4 text-primary" /> Conectar via QR Code ou código (Evolution API)
               </CardTitle>
-              <p className="mt-1 text-sm text-muted-foreground">Conexão rápida lendo um QR Code com o celular, como no WhatsApp Web.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Conexão rápida lendo um QR Code com o celular, como no WhatsApp Web, ou digitando um código de pareamento no WhatsApp.</p>
             </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
@@ -167,7 +168,7 @@ export function WhatsAppTab() {
                 setQrOpen(true);
               }}
             >
-              <QrCode className="h-4 w-4" /> Conectar via QR Code
+              <QrCode className="h-4 w-4" /> Conectar via Evolution
             </Button>
           </CardContent>
         </Card>
@@ -247,7 +248,7 @@ export function WhatsAppTab() {
         </ul>
       </Card>
 
-      <QrConnectDialog open={qrOpen} onClose={closeQr} account={qrAccount} onChanged={refresh} />
+      <EvolutionConnectDialog open={qrOpen} onClose={closeQr} account={qrAccount} onChanged={refresh} />
       <CloudApiDialog open={cloudOpen} onClose={() => setCloudOpen(false)} onCreated={refresh} />
       <ConfirmDialog
         open={confirm?.kind === 'disconnect'}

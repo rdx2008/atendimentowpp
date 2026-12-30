@@ -3,6 +3,7 @@ import type { HealthStatus, Prisma } from '@lead/database';
 import { HealthCheckJob, REALTIME_EVENTS, tenantAdminRoom } from '@lead/shared';
 import type { WorkerContext } from '../context';
 import { safeFetchText } from '../net-guard';
+import { alertKey, sendTenantAlert } from './emails';
 
 interface CheckResult {
   websiteId?: string | null;
@@ -15,6 +16,14 @@ interface CheckResult {
 }
 
 const H = 3600000;
+
+const CHECK_LABELS: Record<string, string> = {
+  presence: 'Presença do script',
+  reception: 'Recebimento de eventos',
+  quality: 'Qualidade dos eventos',
+  integration: 'Envio de conversões',
+  connection: 'Conexão do WhatsApp',
+};
 
 /**
  * Monitoramento de tags (seção 9). O status nunca é "OK" só pela presença do código:
@@ -170,6 +179,19 @@ async function checkTenant(ctx: WorkerContext, tenantId: string): Promise<number
     const errors = results.filter((r) => r.status === 'ERROR');
     if (errors.length) {
       ctx.emit([tenantAdminRoom(tenantId)], REALTIME_EVENTS.ALERT, { level: 'warning', message: `${errors.length} verificação(ões) com erro no monitoramento`, items: errors.slice(0, 5) });
+      // E-mail para proprietários/admins: o mesmo conjunto de falhas só é reenviado após 6 h.
+      const siteDomain = new Map(websites.map((w) => [w.id, w.domain]));
+      const integrationName = new Map(integrations.map((i) => [i.id, i.name]));
+      await sendTenantAlert(ctx, tenantId, {
+        key: `health-${alertKey(errors.map((r) => [r.integrationType, r.integrationId ?? r.websiteId ?? '', r.checkType].join('|')))}`,
+        title: 'Falhas no monitoramento',
+        items: errors.map((r) => {
+          const label = CHECK_LABELS[r.checkType] ?? r.checkType;
+          const subject = (r.websiteId && siteDomain.get(r.websiteId)) || (r.checkType === 'integration' && r.integrationId && integrationName.get(r.integrationId));
+          return `${label}${subject ? ` (${subject})` : ''}: ${r.message}`;
+        }),
+        path: '/tags',
+      });
     }
   }
   return results.length;

@@ -4,6 +4,7 @@ import { safeEqual } from '../crypto';
 import { fetchJson, IntegrationError } from '../http';
 import type {
   AdReferral,
+  ConnectOptions,
   ConnectResult,
   DownloadedMedia,
   MediaInput,
@@ -24,6 +25,8 @@ export interface EvolutionOptions {
   globalApiKey: string;
   /** Base pública/interna onde a Evolution entrega webhooks para a API (ex.: http://api:3001). */
   webhookBaseUrl: string;
+  /** Intervalo entre consultas enquanto o código de pareamento não chega (ms; padrão 1500). */
+  pairingPollMs?: number;
 }
 
 export const EVOLUTION_WEBHOOK_EVENTS = [
@@ -139,56 +142,115 @@ export class EvolutionProvider implements WhatsAppProvider {
     return `${this.opts.webhookBaseUrl.replace(/\/$/, '')}/api/v1/webhooks/evolution/${account.webhookToken}`;
   }
 
-  /** Cria a instância (se necessário) e devolve o QR Code para leitura no celular. */
-  async connect(account: ProviderAccount): Promise<ConnectResult> {
-    const name = account.instanceName!;
-    const exists = await this.instanceExists(name);
-    let credentials: Record<string, string> | undefined;
+  private sleep(ms: number) {
+    return ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+  }
 
-    if (!exists) {
-      const { data } = await fetchJson(this.url('/instance/create'), {
-        method: 'POST',
-        headers: { apikey: this.opts.globalApiKey },
-        body: {
-          instanceName: name,
-          integration: 'WHATSAPP-BAILEYS',
-          qrcode: true,
-          groupsIgnore: true,
-          rejectCall: false,
-          alwaysOnline: false,
-          readMessages: false,
-          readStatus: false,
-          syncFullHistory: false,
-          webhook: {
-            enabled: true,
-            url: this.webhookUrlFor(account),
-            byEvents: false,
-            base64: false,
-            events: EVOLUTION_WEBHOOK_EVENTS,
-          },
+  private async createInstance(account: ProviderAccount, pairingNumber?: string) {
+    const { data } = await fetchJson(this.url('/instance/create'), {
+      method: 'POST',
+      headers: { apikey: this.opts.globalApiKey },
+      body: {
+        instanceName: account.instanceName!,
+        integration: 'WHATSAPP-BAILEYS',
+        qrcode: true,
+        // Com `number`, a Evolution pede ao WhatsApp o código de pareamento desse número.
+        ...(pairingNumber ? { number: pairingNumber } : {}),
+        groupsIgnore: true,
+        rejectCall: false,
+        alwaysOnline: false,
+        readMessages: false,
+        readStatus: false,
+        syncFullHistory: false,
+        webhook: {
+          enabled: true,
+          url: this.webhookUrlFor(account),
+          byEvents: false,
+          base64: false,
+          events: EVOLUTION_WEBHOOK_EVENTS,
         },
-      });
-      const hash = typeof data?.hash === 'string' ? data.hash : data?.hash?.apikey;
-      if (hash) credentials = { instanceApiKey: hash };
-      if (data?.qrcode?.base64) {
-        return { status: 'QR_REQUIRED', qrCodeBase64: data.qrcode.base64, pairingCode: data.qrcode.pairingCode ?? null, credentials };
+      },
+    });
+    const hash = typeof data?.hash === 'string' ? data.hash : data?.hash?.apikey;
+    return { credentials: hash ? { instanceApiKey: hash } : undefined, qrcode: data?.qrcode };
+  }
+
+  /**
+   * Cria a instância (se necessário) e devolve o QR Code para leitura no celular.
+   *
+   * Com `opts.pairingPhone`, pede também o código de pareamento ("Conectar com número
+   * de telefone"): `GET /instance/connect/{instance}?number=<DDI+DDD+número>`. A Evolution
+   * só usa o número quando a instância está fechada (no estado "connecting" ela devolve a
+   * sessão de QR já aberta), por isso uma sessão pendente é encerrada antes. O código é
+   * pedido ~1 s após o primeiro QR do socket; enquanto não chega, consultamos de novo.
+   * O QR Code continua válido como alternativa.
+   */
+  async connect(account: ProviderAccount, opts: ConnectOptions = {}): Promise<ConnectResult> {
+    const name = account.instanceName!;
+    const pairingNumber = opts.pairingPhone !== undefined ? opts.pairingPhone.replace(/\D/g, '') : undefined;
+    if (pairingNumber !== undefined && (pairingNumber.length < 10 || pairingNumber.length > 15)) {
+      throw new IntegrationError('Número inválido para o código de pareamento', null, null, false);
+    }
+    const pollMs = this.opts.pairingPollMs ?? 1500;
+    let credentials: Record<string, string> | undefined;
+    const withCreds = () => (credentials ? { ...account, credentials: { ...account.credentials, ...credentials } } : account);
+
+    if (!(await this.instanceExists(name))) {
+      const created = await this.createInstance(account, pairingNumber);
+      credentials = created.credentials;
+      const qr = created.qrcode;
+      if (qr?.pairingCode || (qr?.base64 && !pairingNumber)) {
+        return { status: 'QR_REQUIRED', qrCodeBase64: qr.base64 ?? null, pairingCode: qr.pairingCode ?? null, credentials };
       }
     } else {
       await this.setWebhook(account);
+      if (pairingNumber) {
+        const state = await this.rawState(account);
+        if (state === 'open') return { ...(await this.getConnectionState(account)), credentials };
+        if (state !== 'close') {
+          // Sessão de QR pendente (sem número ou com outro número): reinicia para parear.
+          await this.disconnect(account).catch(() => undefined);
+          await this.sleep(pollMs);
+        }
+        // Com DEL_INSTANCE ativo a Evolution pode apagar a instância após o logout.
+        if (!(await this.instanceExists(name))) {
+          const created = await this.createInstance(account, pairingNumber);
+          credentials = created.credentials;
+          if (created.qrcode?.pairingCode) {
+            return { status: 'QR_REQUIRED', qrCodeBase64: created.qrcode.base64 ?? null, pairingCode: created.qrcode.pairingCode, credentials };
+          }
+        }
+      }
     }
 
-    const acc = credentials ? { ...account, credentials: { ...account.credentials, ...credentials } } : account;
-    const { data } = await fetchJson(this.url(`/instance/connect/${encodeURIComponent(name)}`), { headers: this.headers(acc) });
+    const acc = withCreds();
+    const connectUrl = this.url(`/instance/connect/${encodeURIComponent(name)}${pairingNumber ? `?number=${pairingNumber}` : ''}`);
+    let { data } = await fetchJson(connectUrl, { headers: this.headers(acc) });
+    // Aguarda o código de pareamento (o número segue em toda consulta: se a sessão anterior
+    // ainda estava fechando, a próxima chamada já abre a nova com o número).
+    for (let i = 0; pairingNumber && i < 4 && data?.instance?.state !== 'open' && !data?.pairingCode && !data?.pairingCodeError; i++) {
+      await this.sleep(pollMs);
+      ({ data } = await fetchJson(connectUrl, { headers: this.headers(acc) }));
+    }
     if (data?.instance?.state === 'open') {
       const state = await this.getConnectionState(acc);
       return { ...state, credentials };
     }
     return {
-      status: data?.base64 ? 'QR_REQUIRED' : 'CONNECTING',
+      status: data?.base64 || data?.pairingCode ? 'QR_REQUIRED' : 'CONNECTING',
       qrCodeBase64: data?.base64 ?? null,
       pairingCode: data?.pairingCode ?? null,
+      ...(data?.pairingCodeError ? { pairingCodeError: String(data.pairingCodeError) } : {}),
       credentials,
     };
+  }
+
+  /** Estado bruto da instância na Evolution ('open' | 'connecting' | 'close' | ...). */
+  private async rawState(account: ProviderAccount): Promise<string> {
+    const { data } = await fetchJson(this.url(`/instance/connectionState/${encodeURIComponent(account.instanceName!)}`), {
+      headers: this.headers(account),
+    });
+    return String(data?.instance?.state ?? data?.state ?? '').toLowerCase();
   }
 
   async setWebhook(account: ProviderAccount): Promise<void> {

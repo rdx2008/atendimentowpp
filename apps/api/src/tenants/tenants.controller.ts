@@ -1,19 +1,30 @@
-import { BadRequestException, Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Inject, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
+import { randomToken } from '@lead/integrations';
 import { createTenantSchema, updateTenantSchema } from '@lead/shared';
 import type { z } from 'zod';
+import { ENV, Env } from '../config/env';
 import type { AuthUser } from '../common/auth-user';
 import { AuditService } from '../common/audit.service';
 import { DbService } from '../common/db.service';
 import { CurrentUser, SuperAdminOnly } from '../common/decorators';
 import { RedisService } from '../common/redis.service';
 import { zod } from '../common/zod.pipe';
+import { AuthTokensService } from '../email/auth-tokens.service';
+import { EmailService } from '../email/email.service';
 
 /** Cadastro administrativo de empresas (Super Admin). Usa o cliente de sistema, sempre auditado. */
 @SuperAdminOnly()
 @Controller()
 export class TenantsController {
-  constructor(private readonly db: DbService, private readonly audit: AuditService, private readonly redis: RedisService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly audit: AuditService,
+    private readonly redis: RedisService,
+    private readonly email: EmailService,
+    private readonly tokens: AuthTokensService,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
 
   @Get('plans')
   plans() {
@@ -48,7 +59,9 @@ export class TenantsController {
     const plan = body.planCode ? await this.db.system.plan.findUnique({ where: { code: body.planCode } }) : null;
     if (body.planCode && !plan) throw new BadRequestException('Plano inexistente');
 
-    const passwordHash = await hash(body.owner.password);
+    const ownerPassword = body.owner.password;
+    // Sem senha: proprietário convidado, com senha aleatória inutilizável até aceitar o convite.
+    const passwordHash = await hash(ownerPassword ?? randomToken(32));
     const tenant = await this.db.system.$transaction(async (tx) => {
       const t = await tx.tenant.create({
         data: {
@@ -61,21 +74,52 @@ export class TenantsController {
         },
       });
       const existing = await tx.user.findUnique({ where: { email: body.owner.email } });
-      const owner = existing ?? (await tx.user.create({ data: { name: body.owner.name, email: body.owner.email, passwordHash } }));
+      // Desfaz a criação da empresa: sem senha, o proprietário novo só entra por convite.
+      if (!existing && !ownerPassword && !this.email.enabled) {
+        throw new BadRequestException('Informe a senha do proprietário (o envio de e-mail não está configurado)');
+      }
+      const owner =
+        existing ??
+        (await tx.user.create({
+          data: { name: body.owner.name, email: body.owner.email, passwordHash, ...(ownerPassword ? {} : { status: 'INVITED' as const }) },
+        }));
       await tx.tenantUser.create({ data: { tenantId: t.id, userId: owner.id, role: 'OWNER' } });
-      return { ...t, ownerId: owner.id, ownerExisted: !!existing };
+      return { t, owner, ownerExisted: !!existing };
     });
+    const { t: created, owner, ownerExisted } = tenant;
+
+    // Proprietário pendente recebe convite; conta já existente e ativa recebe aviso de acesso.
+    const ownerInvited = owner.status === 'INVITED' && this.email.enabled;
+    if (ownerInvited || (ownerExisted && owner.status === 'ACTIVE' && this.email.enabled)) {
+      const inviter = await this.db.system.user.findUniqueOrThrow({ where: { id: admin.userId }, select: { name: true } });
+      if (ownerInvited) {
+        await this.tokens.sendInvite({
+          user: owner,
+          tenantId: created.id,
+          tenantName: created.name,
+          invitedBy: inviter.name,
+          createdBy: admin.userId,
+          baseUrl: this.env.APP_URL,
+        });
+      } else {
+        await this.email.enqueue({
+          template: 'member_added',
+          to: owner.email,
+          data: { name: owner.name, tenantName: created.name, invitedBy: inviter.name, loginUrl: `${this.env.APP_URL}/login` },
+        });
+      }
+    }
 
     await this.audit.log({
-      tenantId: tenant.id,
+      tenantId: created.id,
       userId: admin.userId,
       action: 'tenant.created',
       entityType: 'tenant',
-      entityId: tenant.id,
+      entityId: created.id,
       ip: admin.ip,
-      metadata: { name: body.name, ownerEmail: body.owner.email },
+      metadata: { name: body.name, ownerEmail: body.owner.email, ownerInvited },
     });
-    return tenant;
+    return { ...created, ownerId: owner.id, ownerExisted, ownerInvited };
   }
 
   @Patch('tenants/:id')

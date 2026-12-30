@@ -365,6 +365,21 @@ export interface Member {
   role: MemberRole;
   status: 'ACTIVE' | 'DISABLED';
   userStatus: string;
+  /** Convidado por e-mail que ainda não definiu a senha. */
+  invitePending?: boolean;
+}
+
+// ------------------------------------------------------------------ e-mail
+/** GET /email/status — `from` só vem para o Super Admin. */
+export interface EmailStatus {
+  enabled: boolean;
+  from: string | null;
+}
+
+/** GET/PATCH /tenant/notifications */
+export interface TenantNotifications {
+  emailAlerts: boolean;
+  emailEnabled: boolean;
 }
 
 export interface QuickReply {

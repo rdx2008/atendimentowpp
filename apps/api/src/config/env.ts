@@ -65,6 +65,18 @@ const schema = z.object({
   EVOLUTION_API_KEY: z.string().optional(),
   EVOLUTION_WEBHOOK_BASE_URL: z.string().default('http://api:3001'),
 
+  /** SMTP para e-mails (redefinição de senha, convites, alertas). Sem SMTP_HOST, o envio fica desligado. */
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().default(587),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
+  /** true = TLS direto (porta 465). Vazio = automático pela porta. */
+  SMTP_SECURE: z.string().optional(),
+  /** Remetente, ex.: "Lead Platform <no-reply@seudominio.com.br>". */
+  SMTP_FROM: z.string().optional(),
+  /** Nome exibido nos e-mails e no autenticador (MFA). */
+  PLATFORM_NAME: z.string().default('Lead Platform'),
+
   TRACKER_DIST_PATH: z.string().optional(),
   SENTRY_DSN: z.string().optional(),
   LOG_JSON: bool,

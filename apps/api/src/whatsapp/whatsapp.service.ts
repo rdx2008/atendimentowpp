@@ -12,6 +12,9 @@ import { SecretsService } from '../common/secrets.service';
 
 export const WA_REGISTRY = Symbol('WA_REGISTRY');
 
+/** Corpo validado por `pairingCodeSchema` (@lead/shared). */
+export type PairingCodeInput = { phoneNumber: string };
+
 /** Campos seguros para o frontend (sem credenciais/tokens). */
 export function publicAccount(a: WhatsAppAccount) {
   const { credentialsEnc, webhookToken, ...rest } = a;
@@ -125,10 +128,10 @@ export class WhatsappService {
   }
 
   /** Evolution: cria/reabre a instância e devolve QR Code + código de pareamento. */
-  private async startQrSession(account: WhatsAppAccount) {
+  private async startQrSession(account: WhatsAppAccount, pairingPhone?: string) {
     const provider = this.registry.get('EVOLUTION');
     try {
-      const r = await provider.connect(this.toProviderAccount(account));
+      const r = await provider.connect(this.toProviderAccount(account), pairingPhone ? { pairingPhone } : undefined);
       const credentialsEnc = r.credentials
         ? this.secrets.encryptJson({ ...this.secrets.decryptJson<Record<string, string>>(account.credentialsEnc), ...r.credentials })
         : undefined;
@@ -139,7 +142,12 @@ export class WhatsappService {
         ...(r.phoneNumber ? { phoneNumber: r.phoneNumber } : {}),
         ...(r.status === 'CONNECTED' ? { lastConnectedAt: new Date() } : {}),
       });
-      return { account: publicAccount(updated), qrCode: r.qrCodeBase64 ?? null, pairingCode: r.pairingCode ?? null };
+      return {
+        account: publicAccount(updated),
+        qrCode: r.qrCodeBase64 ?? null,
+        pairingCode: r.pairingCode ?? null,
+        ...(r.pairingCodeError ? { pairingCodeError: r.pairingCodeError } : {}),
+      };
     } catch (err: any) {
       this.logger.warn(`Falha ao iniciar sessão Evolution ${account.instanceName}: ${err?.message}`);
       const updated = await this.setStatus(account, { connectionStatus: 'ERROR', statusReason: String(err?.message || err).slice(0, 300) });
@@ -152,6 +160,24 @@ export class WhatsappService {
     if (a.provider !== 'EVOLUTION') throw new BadRequestException('QR Code disponível apenas para conexões via Evolution API');
     await this.audit.forUser(u, 'whatsapp.qrcode_requested', 'whatsapp_account', id);
     return this.startQrSession(a);
+  }
+
+  /**
+   * Evolution: conecta pelo código de pareamento ("Conectar com número de telefone").
+   * O código só funciona no número informado e expira em ~60 s; novos códigos chegam
+   * também em tempo real (WHATSAPP_QRCODE.pairingCode).
+   */
+  async pairingCode(u: TenantUser, id: string, input: PairingCodeInput) {
+    const a = await this.find(u, id);
+    if (a.provider !== 'EVOLUTION') throw new BadRequestException('Código de pareamento disponível apenas para conexões via Evolution API');
+    if (!this.registry.has('EVOLUTION')) throw new BadRequestException('Evolution API não configurada neste ambiente (EVOLUTION_API_URL/KEY)');
+    // Só dígitos com DDI (ex.: 5511987654321); números sem DDI são tratados como do Brasil.
+    const phone = normalizePhone(input.phoneNumber);
+    if (!phone) throw new BadRequestException('Telefone inválido. Informe o número com DDD (ex.: 11 98765-4321)');
+    // O código nunca é registrado em log/auditoria; o telefone só parcialmente.
+    await this.audit.forUser(u, 'whatsapp.pairing_code_requested', 'whatsapp_account', id, { phone: `${phone.slice(0, 4)}****${phone.slice(-2)}` });
+    const r = await this.startQrSession(a, phone);
+    return { ...r, expiresInSeconds: 60 };
   }
 
   async refreshStatus(u: TenantUser, id: string) {

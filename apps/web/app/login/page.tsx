@@ -2,49 +2,19 @@
 
 import * as React from 'react';
 import { Suspense } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { KeyRound, MessageSquare } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 import { loginSchema } from '@lead/shared';
-import { API_PREFIX, ApiError, errorMessage } from '@/lib/api';
+import { ApiError, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import type { PublicBranding } from '@/lib/types';
 import { useBrandColor } from '@/lib/use-brand-color';
+import { BrandMark, PublicBackground, takeLoginEmail, usePublicBranding } from '@/components/auth/public-shell';
 import { Alert, Button, Card, Field, Input, PageLoader } from '@/components/ui';
 
 function safeNext(next: string | null) {
   if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/login')) return '/dashboard';
   return next;
-}
-
-/** Marca da empresa dona do domínio em que o painel foi aberto (público, sem login). */
-function usePublicBranding() {
-  const [branding, setBranding] = React.useState<PublicBranding | null>(null);
-  React.useEffect(() => {
-    let cancelled = false;
-    fetch(`${API_PREFIX}/branding`, { credentials: 'same-origin', cache: 'no-store' })
-      .then((r) => (r.ok ? (r.json() as Promise<PublicBranding>) : null))
-      .then((b) => !cancelled && setBranding(b?.tenantId ? b : null))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return branding;
-}
-
-function BrandMark({ branding }: { branding: PublicBranding | null }) {
-  const [logoFailed, setLogoFailed] = React.useState(false);
-  if (branding?.logoUrl && !logoFailed) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img src={branding.logoUrl} alt={branding.name ?? 'Logotipo'} className="mb-1 max-h-14 max-w-[220px] object-contain" onError={() => setLogoFailed(true)} />
-    );
-  }
-  return (
-    <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-      <MessageSquare className="h-6 w-6" />
-    </div>
-  );
 }
 
 function LoginForm() {
@@ -61,6 +31,12 @@ function LoginForm() {
   const next = safeNext(params.get('next'));
   const branding = usePublicBranding();
   useBrandColor(branding?.primaryColor);
+
+  // E-mail deixado pelo convite aceito / senha redefinida (sessionStorage, nunca na URL).
+  React.useEffect(() => {
+    const saved = takeLoginEmail();
+    if (saved) setEmail(saved);
+  }, []);
 
   React.useEffect(() => {
     if (status === 'authenticated') router.replace(next);
@@ -159,6 +135,11 @@ function LoginForm() {
         <Button type="submit" loading={loading} size="lg" className="w-full">
           {needMfa ? 'Verificar e entrar' : 'Entrar'}
         </Button>
+        {!needMfa && (
+          <Link href="/esqueci-senha" className="self-center text-xs font-medium text-primary hover:underline">
+            Esqueci minha senha
+          </Link>
+        )}
         {needMfa && (
           <Button
             variant="link"
@@ -179,10 +160,10 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-primary-soft/60 via-background to-slate-100 p-4">
+    <PublicBackground>
       <Suspense fallback={<PageLoader />}>
         <LoginForm />
       </Suspense>
-    </div>
+    </PublicBackground>
   );
 }

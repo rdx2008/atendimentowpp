@@ -8,7 +8,7 @@ import { createTenantSchema } from '@lead/shared';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatDateTime } from '@/lib/format';
-import type { CustomDomainsOverview } from '@/lib/types';
+import type { CustomDomainsOverview, EmailStatus } from '@/lib/types';
 import { copyToClipboard } from '@/lib/utils';
 import { DomainStatusBadge } from '@/components/settings/branding-tab';
 import {
@@ -66,7 +66,25 @@ const STATUS: Record<TenantRow['status'], { label: string; tone: 'success' | 'da
 
 const EMPTY = { name: '', legalName: '', documentNumber: '', timezone: 'America/Sao_Paulo', currency: 'BRL', planCode: '', ownerName: '', ownerEmail: '', ownerPassword: '' };
 
-function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean; onClose: () => void; plans: Plan[]; onCreated: () => void }) {
+interface CreateTenantResult {
+  name: string;
+  ownerExisted?: boolean;
+  ownerInvited?: boolean;
+}
+
+function CreateTenantDialog({
+  open,
+  onClose,
+  plans,
+  onCreated,
+  emailEnabled,
+}: {
+  open: boolean;
+  onClose: () => void;
+  plans: Plan[];
+  onCreated: (r: CreateTenantResult & { ownerEmail: string }) => void;
+  emailEnabled: boolean;
+}) {
   const [form, setForm] = React.useState(EMPTY);
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [error, setError] = React.useState<string | null>(null);
@@ -90,7 +108,7 @@ function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean
       timezone: form.timezone.trim() || 'America/Sao_Paulo',
       currency: form.currency.trim().toUpperCase() || 'BRL',
       ...(form.planCode ? { planCode: form.planCode } : {}),
-      owner: { name: form.ownerName.trim(), email: form.ownerEmail.trim(), password: form.ownerPassword },
+      owner: { name: form.ownerName.trim(), email: form.ownerEmail.trim(), ...(form.ownerPassword ? { password: form.ownerPassword } : {}) },
     };
     const parsed = createTenantSchema.safeParse(body);
     if (!parsed.success) {
@@ -102,10 +120,9 @@ function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<{ ownerExisted?: boolean }>('/tenants', body);
-      onCreated();
+      const r = await api.post<CreateTenantResult>('/tenants', body);
+      onCreated({ ...r, name: r?.name ?? parsed.data.name, ownerEmail: parsed.data.owner.email });
       onClose();
-      if (r?.ownerExisted) setError(null);
     } catch (err) {
       setError(errorMessage(err));
       if (err instanceof ApiError) setErrors(err.fieldErrors());
@@ -166,7 +183,16 @@ function CreateTenantDialog({ open, onClose, plans, onCreated }: { open: boolean
         <Field label="E-mail *" error={errors['owner.email']}>
           <Input type="email" value={form.ownerEmail} onChange={set('ownerEmail')} invalid={!!errors['owner.email']} />
         </Field>
-        <Field label="Senha inicial *" error={errors['owner.password']} hint="Mínimo de 10 caracteres, com letras e números." className="sm:col-span-2">
+        <Field
+          label={emailEnabled ? 'Senha inicial (opcional)' : 'Senha inicial *'}
+          error={errors['owner.password']}
+          hint={
+            emailEnabled
+              ? 'Deixe em branco para enviar um convite por e-mail. Se preencher: mínimo de 10 caracteres, com letras e números.'
+              : 'Obrigatória para um proprietário novo (o envio de e-mail não está configurado). Mínimo de 10 caracteres, com letras e números.'
+          }
+          className="sm:col-span-2"
+        >
           <Input type="password" autoComplete="new-password" value={form.ownerPassword} onChange={set('ownerPassword')} invalid={!!errors['owner.password']} />
         </Field>
       </form>
@@ -298,6 +324,7 @@ export default function EmpresasPage() {
   const allowed = !!me?.user.isSuperAdmin && !me.mfaSetupRequired;
   const { data: tenants, error, isLoading, mutate } = useSWR<TenantRow[]>(allowed ? '/tenants' : null);
   const { data: plans = [] } = useSWR<Plan[]>(allowed ? '/plans' : null);
+  const { data: emailStatus } = useSWR<EmailStatus>(allowed ? '/email/status' : null);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [suspending, setSuspending] = React.useState<TenantRow | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -411,7 +438,18 @@ export default function EmpresasPage() {
         </Table>
       </Card>
       <CustomDomainsCard />
-      <CreateTenantDialog open={createOpen} onClose={() => setCreateOpen(false)} plans={plans} onCreated={() => (toast.success('Empresa criada'), void mutate())} />
+      <CreateTenantDialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        plans={plans}
+        emailEnabled={!!emailStatus?.enabled}
+        onCreated={(r) => {
+          if (r.ownerInvited) toast.success(`Empresa criada: ${r.name}`, `Convite enviado para ${r.ownerEmail} definir a senha.`);
+          else if (r.ownerExisted) toast.success(`Empresa criada: ${r.name}`, `${r.ownerEmail} já tinha conta e foi vinculado como proprietário.`);
+          else toast.success(`Empresa criada: ${r.name}`);
+          void mutate();
+        }}
+      />
       <ConfirmDialog
         open={!!suspending}
         onClose={() => setSuspending(null)}

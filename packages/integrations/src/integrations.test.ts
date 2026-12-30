@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretBox, hmacSha256Hex } from './crypto';
 import { CloudApiProvider } from './whatsapp/cloud-api';
 import { EvolutionProvider } from './whatsapp/evolution';
@@ -138,6 +138,106 @@ describe('EvolutionProvider', () => {
   it('rejeita payload de outra instância', async () => {
     const [ev] = await p.normalizeWebhook({ event: 'messages.upsert', instance: 'outra', data: {} }, evoAccount);
     expect(ev.kind).toBe('ignored');
+  });
+  it('repassa o código de pareamento do qrcode.updated', async () => {
+    const [q] = await p.normalizeWebhook(
+      { event: 'qrcode.updated', instance: 'inst1', data: { qrcode: { base64: 'data:image/png;base64,AAA', pairingCode: 'ABCD1234' } } },
+      evoAccount,
+    );
+    expect(q).toMatchObject({ kind: 'qrcode', pairingCode: 'ABCD1234' });
+  });
+});
+
+/** Mock de fetch roteado por "MÉTODO caminho?query"; registra as chamadas feitas. */
+function mockEvolution(routes: Record<string, (body: any) => { status?: number; body: unknown }>) {
+  const calls: { key: string; body: any }[] = [];
+  const fetchMock = vi.fn(async (input: any, init?: any) => {
+    const u = new URL(String(input));
+    const key = `${init?.method || 'GET'} ${u.pathname}${u.search}`;
+    const body = init?.body ? JSON.parse(init.body) : undefined;
+    calls.push({ key, body });
+    const handler = routes[key];
+    const r = handler ? handler(body) : { status: 404, body: { message: `rota não mockada: ${key}` } };
+    return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return calls;
+}
+
+describe('EvolutionProvider — código de pareamento', () => {
+  const p = new EvolutionProvider({ baseUrl: 'http://evo', globalApiKey: 'k', webhookBaseUrl: 'http://api:3001', pairingPollMs: 0 });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('instância nova: envia number no create e devolve o código', async () => {
+    const calls = mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [] }),
+      'POST /instance/create': () => ({
+        body: { hash: 'inst-key', qrcode: { pairingCode: 'WZYEH1YY', code: '2@x', base64: 'data:image/png;base64,QR', count: 1 } },
+      }),
+    });
+    const r = await p.connect(evoAccount, { pairingPhone: '+55 (11) 98765-4321' });
+    expect(r).toMatchObject({ status: 'QR_REQUIRED', pairingCode: 'WZYEH1YY', qrCodeBase64: 'data:image/png;base64,QR', credentials: { instanceApiKey: 'inst-key' } });
+    const create = calls.find((c) => c.key === 'POST /instance/create');
+    expect(create?.body).toMatchObject({ instanceName: 'inst1', number: '5511987654321', qrcode: true });
+  });
+
+  it('instância com QR pendente: encerra a sessão e reconecta com ?number=', async () => {
+    let connects = 0;
+    const calls = mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { instanceName: 'inst1', state: 'connecting' } } }),
+      'DELETE /instance/logout/inst1': () => ({ body: { status: 'SUCCESS' } }),
+      // 1ª resposta ainda sem código; a 2ª já traz o código pedido ao WhatsApp.
+      'GET /instance/connect/inst1?number=5511987654321': () => {
+        connects++;
+        return { body: { pairingCode: connects > 1 ? 'ABCD1234' : null, code: '2@x', base64: 'data:image/png;base64,QR', count: connects } };
+      },
+    });
+    const r = await p.connect(evoAccount, { pairingPhone: '5511987654321' });
+    expect(r).toMatchObject({ status: 'QR_REQUIRED', pairingCode: 'ABCD1234' });
+    const keys = calls.map((c) => c.key);
+    expect(keys).toContain('DELETE /instance/logout/inst1');
+    expect(keys.indexOf('DELETE /instance/logout/inst1')).toBeLessThan(keys.indexOf('GET /instance/connect/inst1?number=5511987654321'));
+    expect(connects).toBe(2);
+  });
+
+  it('instância fechada: não faz logout; já conectada: devolve CONNECTED', async () => {
+    const calls = mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { state: 'close' } } }),
+      'GET /instance/connect/inst1?number=5511987654321': () => ({ body: { pairingCode: 'QWER5678', code: '2@x', base64: 'b64', count: 1 } }),
+    });
+    const r = await p.connect(evoAccount, { pairingPhone: '5511987654321' });
+    expect(r.pairingCode).toBe('QWER5678');
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+
+    mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1', ownerJid: '5511987654321@s.whatsapp.net' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { state: 'open' } } }),
+    });
+    const open = await p.connect(evoAccount, { pairingPhone: '5511987654321' });
+    expect(open).toMatchObject({ status: 'CONNECTED', phoneNumber: '5511987654321' });
+  });
+
+  it('sem pairingPhone mantém o fluxo de QR Code (sem number)', async () => {
+    const calls = mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connect/inst1': () => ({ body: { pairingCode: null, code: '2@x', base64: 'b64', count: 1 } }),
+    });
+    const r = await p.connect(evoAccount);
+    expect(r).toMatchObject({ status: 'QR_REQUIRED', qrCodeBase64: 'b64', pairingCode: null });
+    expect(calls.filter((c) => c.key.startsWith('GET /instance/connect/'))).toHaveLength(1);
+  });
+
+  it('recusa número inválido', async () => {
+    mockEvolution({});
+    await expect(p.connect(evoAccount, { pairingPhone: '123' })).rejects.toThrow(/inválido/);
   });
 });
 

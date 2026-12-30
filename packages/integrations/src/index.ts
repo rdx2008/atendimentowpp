@@ -10,3 +10,4 @@ export * from './meta/oauth';
 export * from './google/ads';
 export * from './google/oauth';
 export * from './google/ga4';
+export * from './email';

@@ -31,11 +31,14 @@ REQUIRE_ADMIN_MFA=false
 EVOLUTION_API_URL=http://evolution:8080
 EVOLUTION_API_KEY=$(rand 64)
 EVOLUTION_WEBHOOK_BASE_URL=http://api:3001
+SMTP_HOST=mailpit
+SMTP_PORT=1025
+SMTP_FROM=Lead Platform <no-reply@example.com>
 EOF
 
 # exclude_from_hc é uma chave do Coolify; o docker compose puro não a aceita.
 grep -v 'exclude_from_hc' docker-compose.yml > docker-compose.smoke.yml
-DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml -f infrastructure/ci/evolution.yml)
+DC=(docker compose -p smoke --env-file .env.smoke -f docker-compose.smoke.yml -f infrastructure/ci/evolution.yml -f infrastructure/ci/mailpit.yml)
 
 cleanup() {
   status=$?

@@ -5,6 +5,7 @@ import { QUEUES } from '@lead/shared';
 import { WorkerContext } from './context';
 import { enqueueAllAdSyncs, processAdSync } from './processors/ad-sync';
 import { processConversion } from './processors/conversions';
+import { processEmail } from './processors/emails';
 import { processHealthChecks } from './processors/health-checks';
 import { flushUsage, requeueStuckWebhooks, runRetention } from './processors/maintenance';
 import { processTrackingEvent } from './processors/tracking';
@@ -67,6 +68,17 @@ async function main() {
     ),
   ];
 
+  // E-mails transacionais: só com SMTP configurado. Sem consumidor, os jobs ficam na fila.
+  if (ctx.mailer) {
+    workers.push(new Worker(QUEUES.EMAILS, wrap(QUEUES.EMAILS, (j: Job<any>) => processEmail(ctx, j)), { connection: conn(), concurrency: 3 }));
+    ctx.mailer
+      .verify()
+      .then(() => ctx.log.info({ from: ctx.mailer?.from }, 'servidor SMTP conectado'))
+      .catch((err: any) => ctx.log.warn({ err: err?.message }, 'não foi possível validar o servidor SMTP; os envios serão tentados mesmo assim'));
+  } else {
+    ctx.log.warn('SMTP_HOST não definido: envio de e-mails (senha, convites e alertas) desativado');
+  }
+
   // Agendamentos (idempotentes entre réplicas).
   const maint = ctx.queue(QUEUES.MAINTENANCE);
   await maint.upsertJobScheduler('flush-usage', { every: 10 * 60000 }, { name: 'flush-usage' });
@@ -87,7 +99,7 @@ async function main() {
   beat();
   const hb = setInterval(beat, 30000);
 
-  ctx.log.info({ queues: Object.values(QUEUES) }, 'worker iniciado');
+  ctx.log.info({ queues: Object.values(QUEUES).filter((q) => q !== QUEUES.EMAILS || ctx.mailer) }, 'worker iniciado');
 
   const shutdown = async (signal: string) => {
     ctx.log.info({ signal }, 'encerrando worker');

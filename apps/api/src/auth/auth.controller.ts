@@ -1,10 +1,20 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { changePasswordSchema, loginSchema, mfaCodeSchema, switchTenantSchema } from '@lead/shared';
+import {
+  acceptInviteSchema,
+  changePasswordSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  mfaCodeSchema,
+  resetPasswordSchema,
+  switchTenantSchema,
+} from '@lead/shared';
+import type { z } from 'zod';
 import { ENV, Env } from '../config/env';
 import type { AuthUser } from '../common/auth-user';
 import { requestHost } from '../common/custom-domain.service';
 import { CurrentUser, NoTenant, Public, RateLimit } from '../common/decorators';
+import { RedisService } from '../common/redis.service';
 import { zod } from '../common/zod.pipe';
 import { AuthService, SessionResult } from './auth.service';
 
@@ -13,7 +23,7 @@ const COOKIE_PATH = '/api/v1/auth';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService, @Inject(ENV) private readonly env: Env) {}
+  constructor(private readonly auth: AuthService, private readonly redis: RedisService, @Inject(ENV) private readonly env: Env) {}
 
   private client(req: Request) {
     return { ip: req.ip, userAgent: req.headers['user-agent'], host: requestHost(req) };
@@ -119,5 +129,45 @@ export class AuthController {
     const s = await this.auth.changePassword(user, body.currentPassword, body.newPassword, this.client(req));
     this.setCookie(res, s);
     return { accessToken: s.accessToken, expiresIn: s.expiresIn };
+  }
+
+  // ------------------------------------------------- redefinição de senha
+  /** Sempre `{ ok: true }`: não revela se o e-mail está cadastrado. */
+  @Public()
+  @Post('password/forgot')
+  @HttpCode(200)
+  @RateLimit({ limit: 5, windowSeconds: 900, key: 'ip+body:email' })
+  async forgotPassword(@Body(zod(forgotPasswordSchema)) body: z.infer<typeof forgotPasswordSchema>, @Req() req: Request) {
+    // Segundo limite, só por IP (o guard aplica um limite por rota): 20 pedidos por hora.
+    const bucket = Math.floor(Date.now() / 1000 / 3600);
+    if ((await this.redis.hit(`rl:AuthController.forgotPassword:ip:${req.ip || 'unknown'}:${bucket}`, 3600)) > 20) {
+      throw new HttpException({ message: 'Muitas requisições, tente novamente em instantes' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
+    this.auth.requestPasswordResetInBackground(body.email, this.client(req));
+    return { ok: true };
+  }
+
+  @Public()
+  @Post('password/reset')
+  @HttpCode(200)
+  @RateLimit({ limit: 10, windowSeconds: 900 })
+  resetPassword(@Body(zod(resetPasswordSchema)) body: z.infer<typeof resetPasswordSchema>, @Req() req: Request) {
+    return this.auth.resetPassword(body.token, body.password, this.client(req));
+  }
+
+  // -------------------------------------------------------------- convite
+  @Public()
+  @Get('invite/:token')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
+  invite(@Param('token') token: string) {
+    return this.auth.getInvite(String(token).slice(0, 200));
+  }
+
+  @Public()
+  @Post('invite/accept')
+  @HttpCode(200)
+  @RateLimit({ limit: 10, windowSeconds: 900 })
+  acceptInvite(@Body(zod(acceptInviteSchema)) body: z.infer<typeof acceptInviteSchema>, @Req() req: Request) {
+    return this.auth.acceptInvite(body, this.client(req));
   }
 }

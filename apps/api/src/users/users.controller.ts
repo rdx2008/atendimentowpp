@@ -10,18 +10,24 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Req,
 } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
+import type { Request } from 'express';
+import { randomToken } from '@lead/integrations';
 import { createMemberSchema, hasPermission, teamSchema, updateMemberSchema } from '@lead/shared';
 import type { z } from 'zod';
 import type { TenantUser } from '../common/auth-user';
 import { membershipCacheKey } from '../common/auth.guard';
 import { AuditService } from '../common/audit.service';
+import { requestHost } from '../common/custom-domain.service';
 import { DbService } from '../common/db.service';
-import { CurrentUser, RequirePermission } from '../common/decorators';
+import { CurrentUser, RateLimit, RequirePermission } from '../common/decorators';
 import { LimitsService } from '../common/limits.service';
 import { RedisService } from '../common/redis.service';
 import { zod } from '../common/zod.pipe';
+import { AuthTokensService } from '../email/auth-tokens.service';
+import { EmailService } from '../email/email.service';
 
 @Controller()
 export class UsersController {
@@ -30,6 +36,8 @@ export class UsersController {
     private readonly audit: AuditService,
     private readonly limits: LimitsService,
     private readonly redis: RedisService,
+    private readonly email: EmailService,
+    private readonly tokens: AuthTokensService,
   ) {}
 
   /** Membros da empresa (users é tabela de sistema: consulta sempre filtrada por tenant). */
@@ -53,28 +61,84 @@ export class UsersController {
       /** Vínculo com a empresa (ACTIVE/DISABLED) */
       status: m.status,
       userStatus: user.status,
+      /** Usuário convidado que ainda não definiu a senha pelo link do e-mail. */
+      invitePending: user.status === 'INVITED',
     }));
   }
 
   @Post('members')
   @RequirePermission('users.manage')
-  async addMember(@CurrentUser() u: TenantUser, @Body(zod(createMemberSchema)) body: z.infer<typeof createMemberSchema>) {
+  async addMember(
+    @CurrentUser() u: TenantUser,
+    @Body(zod(createMemberSchema)) body: z.infer<typeof createMemberSchema>,
+    @Req() req: Request,
+  ) {
     if (body.role === 'OWNER' && u.role !== 'OWNER' && !u.isSuperAdmin) throw new ForbiddenException('Apenas o proprietário pode criar outro proprietário');
     await this.limits.assert(u.tenantId, 'users');
 
     let user = await this.db.system.user.findUnique({ where: { email: body.email } });
+    const existed = !!user;
     if (!user) {
-      if (!body.password) throw new BadRequestException('Senha inicial obrigatória para novo usuário');
-      user = await this.db.system.user.create({ data: { name: body.name, email: body.email, passwordHash: await hash(body.password) } });
+      if (body.password) {
+        user = await this.db.system.user.create({ data: { name: body.name, email: body.email, passwordHash: await hash(body.password) } });
+      } else {
+        if (!this.email.enabled) throw new BadRequestException('Informe a senha inicial (o envio de e-mail não está configurado)');
+        // Convidado: senha aleatória inutilizável até aceitar o convite pelo link do e-mail.
+        user = await this.db.system.user.create({
+          data: { name: body.name, email: body.email, status: 'INVITED', passwordHash: await hash(randomToken(32)) },
+        });
+      }
     }
+    const previous = await this.db.system.tenantUser.findUnique({ where: { tenantId_userId: { tenantId: u.tenantId, userId: user.id } } });
     const member = await this.db.system.tenantUser.upsert({
       where: { tenantId_userId: { tenantId: u.tenantId, userId: user.id } },
       update: { role: body.role, status: 'ACTIVE' },
       create: { tenantId: u.tenantId, userId: user.id, role: body.role },
     });
     await this.redis.client.del(membershipCacheKey(u.tenantId, user.id));
-    await this.audit.forUser(u, 'member.added', 'user', user.id, { role: body.role, email: body.email });
-    return member;
+
+    // Usuário pendente (novo sem senha ou convite anterior não aceito) recebe convite; conta ativa recebe aviso.
+    const invited = user.status === 'INVITED' && this.email.enabled;
+    if (invited) {
+      await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user });
+    } else if (existed && this.email.enabled && user.status === 'ACTIVE' && previous?.status !== 'ACTIVE') {
+      const ctx = await this.inviteContext(u, req);
+      await this.email.enqueue({
+        template: 'member_added',
+        to: user.email,
+        data: { name: user.name, tenantName: ctx.tenantName, invitedBy: ctx.invitedBy, loginUrl: `${ctx.baseUrl}/login` },
+      });
+    }
+    await this.audit.forUser(u, 'member.added', 'user', user.id, { role: body.role, email: body.email, invited });
+    return { ...member, invited };
+  }
+
+  /** Gera um novo link de convite para um membro que ainda não concluiu o cadastro. */
+  @Post('members/:userId/resend-invite')
+  @RequirePermission('users.manage')
+  @RateLimit({ limit: 10, windowSeconds: 600, key: 'user' })
+  async resendInvite(@CurrentUser() u: TenantUser, @Param('userId', ParseUUIDPipe) userId: string, @Req() req: Request) {
+    if (!this.email.enabled) throw new BadRequestException('O envio de e-mail não está configurado');
+    const member = await this.db.system.tenantUser.findUnique({
+      where: { tenantId_userId: { tenantId: u.tenantId, userId } },
+      include: { user: { select: { id: true, name: true, email: true, status: true } } },
+    });
+    if (!member) throw new NotFoundException();
+    if (member.status !== 'ACTIVE') throw new BadRequestException('Reative o membro antes de reenviar o convite');
+    if (member.user.status !== 'INVITED') throw new BadRequestException('Este usuário não tem convite pendente');
+    await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user: member.user });
+    await this.audit.forUser(u, 'member.invite_resent', 'user', userId);
+    return { ok: true, invited: true, to: member.user.email };
+  }
+
+  /** Empresa, remetente e endereço do painel usados nos e-mails de convite/aviso. */
+  private async inviteContext(u: TenantUser, req: Request) {
+    const [tenant, inviter, baseUrl] = await Promise.all([
+      this.db.system.tenant.findUniqueOrThrow({ where: { id: u.tenantId }, select: { name: true } }),
+      this.db.system.user.findUniqueOrThrow({ where: { id: u.userId }, select: { name: true } }),
+      this.email.panelBaseUrl(requestHost(req)),
+    ]);
+    return { tenantId: u.tenantId, tenantName: tenant.name, invitedBy: inviter.name, createdBy: u.userId, baseUrl };
   }
 
   @Patch('members/:userId')
@@ -96,8 +160,9 @@ export class UsersController {
     const updated = await this.db.system.tenantUser.update({ where: { id: member.id }, data: body });
     await this.redis.client.del(membershipCacheKey(u.tenantId, userId));
     if (body.status === 'DISABLED') {
-      // Remove sessões que estavam nesta empresa.
+      // Remove sessões que estavam nesta empresa e convites pendentes para ela.
       await this.db.system.refreshToken.updateMany({ where: { userId, tenantId: u.tenantId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await this.tokens.invalidateInvites(userId, u.tenantId);
     }
     await this.audit.forUser(u, 'member.updated', 'user', userId, body);
     return updated;

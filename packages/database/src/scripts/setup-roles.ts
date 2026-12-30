@@ -56,7 +56,7 @@ async function main() {
     await q(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${roles}`);
 
     // Tabelas de sistema: apenas app_system.
-    for (const t of ['users', 'refresh_tokens', 'webhook_inbox']) {
+    for (const t of ['users', 'refresh_tokens', 'webhook_inbox', 'auth_tokens']) {
       await q(`REVOKE ALL ON TABLE ${t} FROM ${ident(appUser)}`);
     }
     await q(`REVOKE INSERT, UPDATE, DELETE ON TABLE plans FROM ${ident(appUser)}`);

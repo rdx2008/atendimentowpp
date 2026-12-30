@@ -44,6 +44,14 @@ x-app-env: &app-env
   # Para onde a Evolution envia os webhooks: por padrão, o endereço público da api.
   EVOLUTION_WEBHOOK_BASE_URL: ${EVOLUTION_WEBHOOK_BASE_URL:-${SERVICE_URL_API}}
   REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-true}
+  # E-mail (redefinição de senha, convites e alertas). Sem SMTP_HOST, o envio fica desligado.
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_SECURE: ${SMTP_SECURE:-}
+  SMTP_FROM: ${SMTP_FROM:-}
+  PLATFORM_NAME: ${PLATFORM_NAME:-Lead Platform}
   SENTRY_DSN: ${SENTRY_DSN:-}
   LOG_JSON: "true"
 

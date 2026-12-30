@@ -9,6 +9,7 @@ import { ContactsController } from './contacts/contacts.controller';
 import { ConversationsController } from './conversations/conversations.controller';
 import { ConversationsService } from './conversations/conversations.service';
 import { MessagesController } from './conversations/messages.controller';
+import { EmailModule } from './email/email.module';
 import { ConversionsController } from './conversions/conversions.controller';
 import { ConversionsService } from './conversions/conversions.service';
 import { HealthController } from './health/health.controller';
@@ -29,7 +30,7 @@ import { WhatsappModule } from './whatsapp/whatsapp.module';
 
 /** Monólito modular (seção 2.2): módulos independentes, um único deploy. */
 @Module({
-  imports: [CommonModule, AuthModule, WhatsappModule],
+  imports: [CommonModule, EmailModule, AuthModule, WhatsappModule],
   controllers: [
     HealthController,
     TenantsController,

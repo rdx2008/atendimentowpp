@@ -1,0 +1,5 @@
+# Somente para o teste do CI (compose-smoke): caixa de e-mail descartável que recebe
+# os e-mails da plataforma (redefinição de senha, convites, alertas) e expõe uma API.
+services:
+  mailpit:
+    image: axllent/mailpit:v1.35

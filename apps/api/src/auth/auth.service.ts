@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { hash, verify } from '@node-rs/argon2';
 import { authenticator } from 'otplib';
@@ -14,12 +14,16 @@ import { CustomDomainService } from '../common/custom-domain.service';
 import { DbService } from '../common/db.service';
 import { RedisService } from '../common/redis.service';
 import { SecretsService } from '../common/secrets.service';
+import { AuthTokensService, PASSWORD_RESET_TTL_MINUTES } from '../email/auth-tokens.service';
+import { EmailService } from '../email/email.service';
 
 authenticator.options = { window: 1 };
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
 const INVALID = 'E-mail ou senha inválidos';
+const INVALID_RESET = 'Link inválido ou expirado';
+const INVALID_INVITE = 'Convite inválido ou expirado';
 
 export interface SessionResult {
   accessToken: string;
@@ -39,6 +43,8 @@ const TENANT_SELECT = { id: true, name: true, logoUrl: true, brandPrimaryColor: 
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger('Auth');
+
   constructor(
     private readonly db: DbService,
     private readonly jwt: JwtService,
@@ -46,12 +52,18 @@ export class AuthService {
     private readonly secrets: SecretsService,
     private readonly redis: RedisService,
     private readonly domains: CustomDomainService,
+    private readonly email: EmailService,
+    private readonly tokens: AuthTokensService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
   // ---------------------------------------------------------------- login
   async login(input: LoginInput, client: ClientInfo) {
     const user = await this.db.system.user.findUnique({ where: { email: input.email } });
+    if (user?.status === 'INVITED') {
+      await hash('dummy-password-timing');
+      throw new UnauthorizedException({ message: 'Conclua o cadastro pelo link do convite enviado por e-mail', code: 'INVITE_PENDING' });
+    }
     if (!user || user.status !== 'ACTIVE') {
       // Mesmo custo de CPU para usuários inexistentes (evita enumeração por tempo).
       await hash('dummy-password-timing');
@@ -233,7 +245,7 @@ export class AuthService {
     if (u.mfaEnabled) throw new BadRequestException('MFA já está ativo');
     const secret = authenticator.generateSecret();
     await this.db.system.user.update({ where: { id: u.id }, data: { mfaSecretEnc: this.secrets.encrypt(secret) } });
-    const otpauthUrl = authenticator.keyuri(u.email, 'Lead Platform', secret);
+    const otpauthUrl = authenticator.keyuri(u.email, this.env.PLATFORM_NAME, secret);
     return { otpauthUrl, qrCodeDataUrl: await QRCode.toDataURL(otpauthUrl), secret };
   }
 
@@ -268,5 +280,107 @@ export class AuthService {
     await this.revokeAllForUser(u.id);
     await this.audit.log({ tenantId: user.tenantId, userId: u.id, action: 'auth.password_changed', ip: user.ip });
     return this.createSession(u.id, user.tenantId, randomUUID(), client);
+  }
+
+  // ------------------------------------------------- redefinição de senha
+  /**
+   * Pedido de redefinição. Nunca revela se o e-mail existe: o controller responde `{ ok: true }`
+   * sem aguardar este método (o tempo de resposta também não varia).
+   */
+  async requestPasswordReset(email: string, client: ClientInfo) {
+    if (!this.email.enabled) return;
+    const user = await this.db.system.user.findUnique({ where: { email }, select: { id: true, name: true, email: true, status: true } });
+    if (!user || user.status === 'DISABLED') return;
+    const raw = await this.tokens.issue(user.id, 'PASSWORD_RESET', { ttlMs: PASSWORD_RESET_TTL_MINUTES * 60000 });
+    const base = await this.email.panelBaseUrl(client.host);
+    await this.email.enqueue({
+      template: 'password_reset',
+      to: user.email,
+      data: { name: user.name, resetUrl: `${base}/redefinir-senha?token=${encodeURIComponent(raw)}`, expiresInMinutes: PASSWORD_RESET_TTL_MINUTES },
+    });
+    await this.audit.log({ userId: user.id, action: 'auth.password_reset_requested', ip: client.ip });
+  }
+
+  /** Dispara o pedido em segundo plano (resposta constante, sem enumeração de contas). */
+  requestPasswordResetInBackground(email: string, client: ClientInfo) {
+    void this.requestPasswordReset(email, client).catch((err) =>
+      this.logger.error(`Falha ao processar pedido de redefinição de senha: ${(err as Error).message}`),
+    );
+  }
+
+  async resetPassword(rawToken: string, password: string, client: ClientInfo) {
+    const token = await this.tokens.findValid(rawToken, 'PASSWORD_RESET');
+    if (!token || token.user.status === 'DISABLED') throw new BadRequestException(INVALID_RESET);
+    const passwordHash = await hash(password);
+    await this.db.system.$transaction(async (tx) => {
+      if (!(await this.tokens.consume(tx, token.id))) throw new BadRequestException(INVALID_RESET);
+      await tx.user.update({
+        where: { id: token.userId },
+        data: {
+          passwordHash,
+          passwordChangedAt: new Date(),
+          failedLoginCount: 0,
+          lockedUntil: null,
+          ...(token.user.status === 'INVITED' ? { status: 'ACTIVE' as const } : {}),
+        },
+      });
+      // A senha foi definida: links pendentes (outras redefinições/convites) deixam de valer.
+      await this.tokens.invalidateAll(tx, token.userId);
+      await tx.refreshToken.updateMany({ where: { userId: token.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    });
+    await this.flushUserCache(token.userId);
+    await this.audit.log({ userId: token.userId, action: 'auth.password_reset', ip: client.ip });
+    return { ok: true };
+  }
+
+  // -------------------------------------------------------------- convite
+  /** Convite válido: usuário ainda pendente e vínculo com a empresa não desativado. */
+  private async validInvite(rawToken: string) {
+    const token = await this.tokens.findValid(rawToken, 'INVITE');
+    if (!token || token.user.status !== 'INVITED' || !token.inviteTenantId) return null;
+    const [tenant, member] = await Promise.all([
+      this.db.system.tenant.findUnique({ where: { id: token.inviteTenantId }, select: { id: true, name: true } }),
+      this.db.system.tenantUser.findUnique({ where: { tenantId_userId: { tenantId: token.inviteTenantId, userId: token.userId } } }),
+    ]);
+    if (!tenant || !member || member.status === 'DISABLED') return null;
+    return { token, tenant };
+  }
+
+  async getInvite(rawToken: string) {
+    const invite = await this.validInvite(rawToken);
+    if (!invite) throw new NotFoundException(INVALID_INVITE);
+    return { email: invite.token.user.email, name: invite.token.user.name, tenantName: invite.tenant.name, expiresAt: invite.token.expiresAt };
+  }
+
+  async acceptInvite(input: { token: string; password: string; name?: string }, client: ClientInfo) {
+    const invite = await this.validInvite(input.token);
+    if (!invite) throw new BadRequestException(INVALID_INVITE);
+    const { token, tenant } = invite;
+    const passwordHash = await hash(input.password);
+    await this.db.system.$transaction(async (tx) => {
+      if (!(await this.tokens.consume(tx, token.id))) throw new BadRequestException(INVALID_INVITE);
+      await tx.user.update({
+        where: { id: token.userId },
+        data: {
+          passwordHash,
+          ...(input.name ? { name: input.name } : {}),
+          status: 'ACTIVE',
+          passwordChangedAt: new Date(),
+          failedLoginCount: 0,
+          lockedUntil: null,
+        },
+      });
+      await this.tokens.invalidateAll(tx, token.userId);
+      await tx.tenantUser.updateMany({ where: { tenantId: tenant.id, userId: token.userId }, data: { status: 'ACTIVE' } });
+    });
+    await this.flushUserCache(token.userId);
+    await this.audit.log({ tenantId: tenant.id, userId: token.userId, action: 'auth.invite_accepted', entityType: 'user', entityId: token.userId, ip: client.ip });
+    return { ok: true, email: token.user.email };
+  }
+
+  /** Remove o cache de vínculo do usuário em todas as empresas (status do usuário mudou). */
+  private async flushUserCache(userId: string) {
+    const rows = await this.db.system.tenantUser.findMany({ where: { userId }, select: { tenantId: true } });
+    await this.redis.client.del(membershipCacheKey(null, userId), ...rows.map((r) => membershipCacheKey(r.tenantId, userId)));
   }
 }

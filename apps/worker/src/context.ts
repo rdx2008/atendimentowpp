@@ -5,7 +5,7 @@ import IORedis, { Redis } from 'ioredis';
 import pino from 'pino';
 import { randomUUID } from 'node:crypto';
 import { createPrismaClient, PrismaClient, TxClient, withTenant, WhatsAppAccount } from '@lead/database';
-import { ProviderAccount, SecretBox, WhatsAppProviderRegistry } from '@lead/integrations';
+import { createMailer, Mailer, ProviderAccount, SecretBox, WhatsAppProviderRegistry } from '@lead/integrations';
 import { QUEUES } from '@lead/shared';
 
 function required(name: string): string {
@@ -27,6 +27,8 @@ export class WorkerContext {
   readonly secrets: SecretBox;
   readonly registry: WhatsAppProviderRegistry;
   readonly emitter: Emitter;
+  /** Cliente SMTP; null quando o envio de e-mail está desligado (sem SMTP_HOST). */
+  readonly mailer: Mailer | null;
   private readonly s3: S3Client | null;
   private readonly bucket = process.env.S3_BUCKET || 'lead-platform';
   private readonly queues = new Map<QueueName, Queue>();
@@ -38,6 +40,7 @@ export class WorkerContext {
     this.secrets = SecretBox.fromEnv();
     this.registry = WhatsAppProviderRegistry.fromEnv();
     this.emitter = new Emitter(this.redis.duplicate(), { key: 'socket.io' });
+    this.mailer = this.initMailer();
     this.s3 =
       process.env.S3_ENDPOINT && process.env.S3_ACCESS_KEY && process.env.S3_SECRET_KEY
         ? new S3Client({
@@ -47,6 +50,20 @@ export class WorkerContext {
             credentials: { accessKeyId: process.env.S3_ACCESS_KEY, secretAccessKey: process.env.S3_SECRET_KEY },
           })
         : null;
+  }
+
+  private initMailer(): Mailer | null {
+    try {
+      return createMailer(process.env);
+    } catch (err: any) {
+      this.log.error({ err: err?.message }, 'configuração SMTP inválida: envio de e-mail desativado');
+      return null;
+    }
+  }
+
+  /** URL pública do painel (APP_URL), sem barra final. */
+  get appUrl(): string {
+    return (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
   }
 
   tenant<T>(tenantId: string, fn: (tx: TxClient) => Promise<T>, timeout = 30000): Promise<T> {
@@ -103,6 +120,7 @@ export class WorkerContext {
   }
 
   async close() {
+    this.mailer?.close();
     await Promise.allSettled([...this.queues.values()].map((q) => q.close()));
     await Promise.allSettled([this.system.$disconnect(), this.app.$disconnect(), this.redis.quit()]);
   }

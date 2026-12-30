@@ -2,13 +2,13 @@
 
 import * as React from 'react';
 import useSWR from 'swr';
-import { Plus, ShieldCheck } from 'lucide-react';
+import { MailPlus, Plus, ShieldCheck } from 'lucide-react';
 import { createMemberSchema, MEMBER_ROLES, type MemberRole } from '@lead/shared';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatDateTime } from '@/lib/format';
 import { ROLE_LABELS } from '@/lib/labels';
-import type { Member } from '@/lib/types';
+import type { EmailStatus, Member } from '@/lib/types';
 import { Alert, Badge, Button, Card, CardHeader, CardTitle, ConfirmDialog, Dialog, Field, Input, Select, Table, TableMessage, TBody, TD, TH, THead, TR } from '@/components/ui';
 import { useToast } from '@/components/ui/toast';
 
@@ -20,7 +20,23 @@ const ROLE_HELP: Record<MemberRole, string> = {
   VIEWER: 'Apenas visualiza leads e relatórios.',
 };
 
-function AddMemberDialog({ open, onClose, onCreated, allowOwner }: { open: boolean; onClose: () => void; onCreated: () => void; allowOwner: boolean }) {
+interface AddMemberResult {
+  invited?: boolean;
+}
+
+function AddMemberDialog({
+  open,
+  onClose,
+  onCreated,
+  allowOwner,
+  emailEnabled,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onCreated: (r: { invited: boolean; email: string }) => void;
+  allowOwner: boolean;
+  emailEnabled: boolean;
+}) {
   const [form, setForm] = React.useState({ name: '', email: '', password: '', role: 'AGENT' as MemberRole });
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [error, setError] = React.useState<string | null>(null);
@@ -47,8 +63,8 @@ function AddMemberDialog({ open, onClose, onCreated, allowOwner }: { open: boole
     setBusy(true);
     setError(null);
     try {
-      await api.post('/members', body);
-      onCreated();
+      const r = await api.post<AddMemberResult>('/members', body);
+      onCreated({ invited: !!r?.invited, email: parsed.data.email });
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -83,7 +99,15 @@ function AddMemberDialog({ open, onClose, onCreated, allowOwner }: { open: boole
         <Field label="E-mail" error={errors.email}>
           <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
         </Field>
-        <Field label="Senha inicial" error={errors.password} hint="Obrigatória para novos usuários. Mínimo de 10 caracteres, com letras e números.">
+        <Field
+          label={emailEnabled ? 'Senha inicial (opcional)' : 'Senha inicial'}
+          error={errors.password}
+          hint={
+            emailEnabled
+              ? 'Deixe em branco para enviar um convite por e-mail. Se preencher: mínimo de 10 caracteres, com letras e números.'
+              : 'Obrigatória para novos usuários. Mínimo de 10 caracteres, com letras e números.'
+          }
+        >
           <Input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
         <Field label="Perfil" hint={ROLE_HELP[form.role]}>
@@ -108,6 +132,8 @@ export function MembersTab() {
   const [removing, setRemoving] = React.useState<Member | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const manage = can('users.manage');
+  const { data: emailStatus } = useSWR<EmailStatus>(manage ? '/email/status' : null);
+  const emailEnabled = !!emailStatus?.enabled;
   const isOwner = me?.role === 'OWNER' || !!me?.user.isSuperAdmin;
 
   async function update(m: Member, body: Record<string, unknown>, ok: string) {
@@ -118,6 +144,18 @@ export function MembersTab() {
       await mutate();
     } catch (err) {
       toast.error('Não foi possível atualizar', errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function resendInvite(m: Member) {
+    setBusy(`invite:${m.userId}`);
+    try {
+      const r = await api.post<{ to?: string }>(`/members/${m.userId}/resend-invite`);
+      toast.success(`Convite reenviado para ${r?.to || m.email}`, 'O link anterior deixou de valer.');
+    } catch (err) {
+      toast.error('Não foi possível reenviar o convite', errorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -187,7 +225,15 @@ export function MembersTab() {
                 </TD>
                 <TD>
                   <div className="flex flex-wrap gap-1">
-                    <Badge tone={m.status === 'ACTIVE' ? 'success' : 'neutral'}>{m.status === 'ACTIVE' ? 'Ativo' : 'Desativado'}</Badge>
+                    {m.status !== 'ACTIVE' ? (
+                      <Badge tone="neutral">Desativado</Badge>
+                    ) : m.invitePending ? (
+                      <Badge tone="warning" title="O usuário ainda não definiu a senha pelo link do convite">
+                        Convite pendente
+                      </Badge>
+                    ) : (
+                      <Badge tone="success">Ativo</Badge>
+                    )}
                     {m.mfaEnabled && (
                       <Badge tone="info">
                         <ShieldCheck className="h-3 w-3" /> MFA
@@ -200,6 +246,11 @@ export function MembersTab() {
                   <TD className="text-right">
                     {!self && !lockedOwner && (
                       <div className="flex justify-end gap-2">
+                        {m.status === 'ACTIVE' && m.invitePending && emailEnabled && (
+                          <Button size="sm" variant="ghost" loading={busy === `invite:${m.userId}`} disabled={!!busy} onClick={() => void resendInvite(m)}>
+                            <MailPlus className="h-3.5 w-3.5" /> Reenviar convite
+                          </Button>
+                        )}
                         {m.status === 'ACTIVE' ? (
                           <Button size="sm" variant="outline" onClick={() => setRemoving(m)}>
                             Desativar
@@ -218,7 +269,17 @@ export function MembersTab() {
           })}
         </TBody>
       </Table>
-      <AddMemberDialog open={addOpen} onClose={() => setAddOpen(false)} allowOwner={isOwner} onCreated={() => (toast.success('Usuário adicionado'), void mutate())} />
+      <AddMemberDialog
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        allowOwner={isOwner}
+        emailEnabled={emailEnabled}
+        onCreated={(r) => {
+          if (r.invited) toast.success(`Convite enviado para ${r.email}`, 'O usuário define a senha pelo link do e-mail (válido por 7 dias).');
+          else toast.success('Usuário adicionado');
+          void mutate();
+        }}
+      />
       <ConfirmDialog
         open={!!removing}
         onClose={() => setRemoving(null)}

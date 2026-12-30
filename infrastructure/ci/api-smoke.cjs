@@ -111,6 +111,8 @@ function assert(cond, msg) {
   const cb = await fetch(`${BASE}/ad-oauth/google/callback?state=${'x'.repeat(40)}&code=abc`, { redirect: 'manual' });
   const loc = cb.headers.get('location') || '';
   assert(cb.status === 302 && loc.includes('oauth_error=expired'), 'retorno com state inválido volta ao painel com erro');
+  const go = await fetch(`${BASE}/ad-oauth/meta/go?ticket=${'z'.repeat(40)}`, { redirect: 'manual' });
+  assert(go.status === 302 && (go.headers.get('location') || '').includes('oauth_error=expired'), 'link de início inválido/expirado volta com erro');
   await call('GET', `/ad-oauth/pending/${'y'.repeat(40)}`, { token: t, expect: [404] });
   assert(true, 'conexão pendente inexistente responde 404');
 

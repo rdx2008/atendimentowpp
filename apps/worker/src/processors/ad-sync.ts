@@ -35,7 +35,9 @@ export async function processAdSync(ctx: WorkerContext, job: Job<AdSyncJob>) {
         since: iso(since),
         until: iso(until),
         graphVersion: process.env.META_GRAPH_VERSION,
-        appSecret: process.env.META_APP_SECRET || undefined,
+        // O proof só vale para tokens emitidos pelo app da plataforma (login com Facebook).
+        // Tokens manuais vêm do app da própria empresa e seriam recusados com o segredo errado.
+        appSecret: account.authMethod === 'OAUTH' ? process.env.META_APP_SECRET || undefined : undefined,
       });
     } else {
       const google = resolveGoogleAdsCredentials(creds as unknown as StoredGoogleCredentials, googlePlatformAppFromEnv(process.env));

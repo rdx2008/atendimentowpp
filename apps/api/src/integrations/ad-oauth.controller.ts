@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Inject, Logger, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { createHash } from 'node:crypto';
 import {
   exchangeGoogleCode,
   exchangeMetaCode,
@@ -26,6 +27,11 @@ import { SecretsService } from '../common/secrets.service';
 import { zod } from '../common/zod.pipe';
 
 const STATE_TTL_S = 600;
+/** Link de início (/go) é de uso único e curto: dificulta repassá-lo a outra pessoa. */
+const TICKET_TTL_S = 120;
+const COOKIE_PATH = '/api/v1/ad-oauth';
+const cookieName = (p: AdOAuthProvider) => `lp_adoauth_${p}`;
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 const PENDING_TTL_S = 900;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
 
@@ -34,7 +40,11 @@ interface OAuthState {
   userId: string;
   provider: AdOAuthProvider;
   origin: string;
+  /** URL de autorização do Google/Facebook (montada no start, usada pelo /go). */
+  authUrl: string;
   codeVerifier?: string;
+  /** Hash do cookie gravado no navegador pelo /go: o retorno só vale nesse navegador. */
+  browserNonceHash?: string;
 }
 
 type AccountOption = (GoogleAdsAccountOption | MetaAdAccountOption) & { externalAccountId: string; name: string | null; currency: string | null };
@@ -102,27 +112,72 @@ export class AdOAuthController {
     const missing = this.missing(provider);
     if (missing.length) throw new BadRequestException(`Login não configurado na plataforma. Defina no Coolify: ${missing.join(', ')}`);
 
-    // Volta para o mesmo endereço do painel (principal ou domínio próprio da empresa).
-    const origin = req.headers.origin && (await this.domains.isAllowedOrigin(req.headers.origin)) ? req.headers.origin : this.env.APP_URL;
+    // Volta para o painel principal ou para o domínio próprio DESTA empresa (nunca o de outra).
+    const origin = await this.returnOrigin(req.headers.origin, u.tenantId);
     const state = randomToken(32);
-    const st: OAuthState = { tenantId: u.tenantId, userId: u.userId, provider, origin };
-    let url: string;
+    let authUrl: string;
+    let codeVerifier: string | undefined;
     if (provider === 'google') {
       const pkce = pkcePair();
-      st.codeVerifier = pkce.verifier;
-      url = googleAuthUrl({ clientId: this.env.GOOGLE_OAUTH_CLIENT_ID!, redirectUri: this.redirectUri('google'), state, codeChallenge: pkce.challenge });
+      codeVerifier = pkce.verifier;
+      authUrl = googleAuthUrl({ clientId: this.env.GOOGLE_OAUTH_CLIENT_ID!, redirectUri: this.redirectUri('google'), state, codeChallenge: pkce.challenge });
     } else {
-      url = metaAuthUrl({ appId: this.env.META_APP_ID!, redirectUri: this.redirectUri('meta'), state, graphVersion: this.env.META_GRAPH_VERSION });
+      authUrl = metaAuthUrl({ appId: this.env.META_APP_ID!, redirectUri: this.redirectUri('meta'), state, graphVersion: this.env.META_GRAPH_VERSION });
     }
+    const st: OAuthState = { tenantId: u.tenantId, userId: u.userId, provider, origin, authUrl, codeVerifier };
     await this.redis.client.set(`adoauth:state:${state}`, JSON.stringify(st), 'EX', STATE_TTL_S);
-    return { url };
+    const ticket = randomToken(32);
+    await this.redis.client.set(`adoauth:ticket:${ticket}`, state, 'EX', TICKET_TTL_S);
+    // O navegador abre primeiro o /go (domínio da API), que grava o cookie e segue para o provedor.
+    return { url: `${this.env.API_PUBLIC_URL}/api/v1/ad-oauth/${provider}/go?ticket=${ticket}` };
+  }
+
+  private async returnOrigin(origin: string | undefined, tenantId: string): Promise<string> {
+    if (!origin) return this.env.APP_URL;
+    if (origin === this.env.APP_URL) return origin;
+    try {
+      const host = new URL(origin).hostname;
+      const t = await this.domains.tenantForHost(host);
+      if (t && t.id === tenantId && (await this.domains.isAllowedOrigin(origin))) return origin;
+    } catch {
+      /* origem inválida */
+    }
+    return this.env.APP_URL;
+  }
+
+  /** Grava no navegador um cookie que amarra o retorno a ele e redireciona ao Google/Facebook. */
+  @Public()
+  @Get(':provider/go')
+  @RateLimit({ limit: 30, windowSeconds: 60 })
+  async go(@Param('provider') raw: string, @Query('ticket') ticket: string | undefined, @Res() res: Response) {
+    const provider = parseProvider(raw);
+    const fail = () => res.redirect(302, `${this.env.APP_URL}/integracoes?${new URLSearchParams({ tab: 'anuncios', oauth_error: 'expired' })}`);
+    const state = typeof ticket === 'string' && TOKEN_RE.test(ticket) ? await this.redis.client.getdel(`adoauth:ticket:${ticket}`) : null;
+    if (!state) return fail();
+    const key = `adoauth:state:${state}`;
+    const raw2 = await this.redis.client.get(key);
+    if (!raw2) return fail();
+    const st = JSON.parse(raw2) as OAuthState;
+    if (st.provider !== provider) return fail();
+    const nonce = randomToken(32);
+    st.browserNonceHash = sha256(nonce);
+    await this.redis.client.set(key, JSON.stringify(st), 'EX', STATE_TTL_S);
+    res.cookie(cookieName(provider), nonce, {
+      httpOnly: true,
+      secure: this.env.API_PUBLIC_URL.startsWith('https://'),
+      // Lax: o cookie volta na navegação de retorno vinda do Google/Facebook.
+      sameSite: 'lax',
+      path: COOKIE_PATH,
+      maxAge: STATE_TTL_S * 1000,
+    });
+    return res.redirect(302, st.authUrl);
   }
 
   /** Retorno do Google/Facebook (navegação do navegador, sem token da plataforma). */
   @Public()
   @Get(':provider/callback')
   @RateLimit({ limit: 30, windowSeconds: 60 })
-  async callback(@Param('provider') raw: string, @Query() q: Record<string, string | undefined>, @Res() res: Response) {
+  async callback(@Param('provider') raw: string, @Query() q: Record<string, string | undefined>, @Req() req: Request, @Res() res: Response) {
     const back = (origin: string, params: Record<string, string>) =>
       res.redirect(302, `${origin}/integracoes?${new URLSearchParams({ tab: 'anuncios', ...params })}`);
     const provider = parseProvider(raw);
@@ -133,6 +188,13 @@ export class AdOAuthController {
     if (!stored) return back(this.env.APP_URL, { oauth_error: 'expired' });
     const st = JSON.parse(stored) as OAuthState;
     if (st.provider !== provider) return back(st.origin, { oauth_error: 'invalid' });
+    // O retorno precisa acontecer no mesmo navegador que abriu o /go (impede capturar o
+    // consentimento de outra pessoa com um link repassado).
+    const nonce = req.cookies?.[cookieName(provider)];
+    res.clearCookie(cookieName(provider), { path: COOKIE_PATH });
+    if (!st.browserNonceHash || typeof nonce !== 'string' || sha256(nonce) !== st.browserNonceHash) {
+      return back(st.origin, { oauth_error: 'invalid' });
+    }
     if (q.error) return back(st.origin, { oauth_error: 'denied' });
     if (typeof q.code !== 'string' || !q.code || q.code.length > 2048) return back(st.origin, { oauth_error: 'invalid' });
 

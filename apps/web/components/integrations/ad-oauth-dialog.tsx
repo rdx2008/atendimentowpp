@@ -174,12 +174,19 @@ export function AdOAuthAccountsDialog({
     });
   }
 
+  const done = React.useRef(false);
+  React.useEffect(() => {
+    done.current = false;
+  }, [pendingId]);
+
   async function connect() {
-    if (!pendingId || !count || tooMany) return;
+    if (!pendingId || !count || tooMany || done.current) return;
     setBusy(true);
     setSubmitError(null);
     try {
       const created = await api.post<AdAccount[]>(`/ad-oauth/pending/${pendingId}/connect`, { externalAccountIds: [...selected] });
+      // Conexão consumida: impede um segundo envio (que voltaria como "expirada").
+      done.current = true;
       const n = Array.isArray(created) ? created.length : count;
       toast.success(n === 1 ? 'Conta conectada' : `${n} contas conectadas`, 'A primeira sincronização foi agendada.');
       onConnected(Array.isArray(created) ? created : []);
@@ -189,7 +196,7 @@ export function AdOAuthAccountsDialog({
         setSubmitError(EXPIRED_MESSAGE);
       } else setSubmitError(errorMessage(err));
     } finally {
-      setBusy(false);
+      if (!done.current) setBusy(false);
     }
   }
 

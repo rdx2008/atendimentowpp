@@ -170,7 +170,7 @@ function assert(cond, msg) {
   assert(added.invited === true, 'membro sem senha recebe convite por e-mail');
   const members = await call('GET', '/members', { token: t2 });
   assert(members.some((m) => m.invitePending === true), 'lista de membros mostra convite pendente');
-  const inviteMail = await waitEmail(inviteEmail, /convite|convidad/i);
+  const inviteMail = await waitEmail(inviteEmail, /convid/i);
   const inviteToken = tokenFrom(inviteMail.text, 'convite');
   assert(!!inviteToken, 'e-mail de convite traz o link com token');
   const inv = await call('GET', `/auth/invite/${inviteToken}`);

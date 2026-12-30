@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { WhatsAppAccount } from '@lead/database';
-import { ProviderAccount, randomToken, WhatsAppProviderRegistry } from '@lead/integrations';
+import { EvolutionAlreadyPairedError, pairingPhoneDigits, ProviderAccount, randomToken, WhatsAppProviderRegistry } from '@lead/integrations';
 import { CreateWhatsappAccountInput, normalizePhone, REALTIME_EVENTS, tenantAdminRoom } from '@lead/shared';
 import type { TenantUser } from '../common/auth-user';
 import { AuditService } from '../common/audit.service';
@@ -149,6 +149,8 @@ export class WhatsappService {
         ...(r.pairingCodeError ? { pairingCodeError: r.pairingCodeError } : {}),
       };
     } catch (err: any) {
+      // Sessão já pareada reconectando: nada foi alterado; o status da conta continua o mesmo.
+      if (err instanceof EvolutionAlreadyPairedError) throw new ConflictException(err.message);
       this.logger.warn(`Falha ao iniciar sessão Evolution ${account.instanceName}: ${err?.message}`);
       const updated = await this.setStatus(account, { connectionStatus: 'ERROR', statusReason: String(err?.message || err).slice(0, 300) });
       return { account: publicAccount(updated), qrCode: null, pairingCode: null, error: updated.statusReason };
@@ -172,7 +174,8 @@ export class WhatsappService {
     if (a.provider !== 'EVOLUTION') throw new BadRequestException('Código de pareamento disponível apenas para conexões via Evolution API');
     if (!this.registry.has('EVOLUTION')) throw new BadRequestException('Evolution API não configurada neste ambiente (EVOLUTION_API_URL/KEY)');
     // Só dígitos com DDI (ex.: 5511987654321); números sem DDI são tratados como do Brasil.
-    const phone = normalizePhone(input.phoneNumber);
+    // Sem inserir o nono dígito: o código vale para o número exato da conta no WhatsApp.
+    const phone = pairingPhoneDigits(input.phoneNumber);
     if (!phone) throw new BadRequestException('Telefone inválido. Informe o número com DDD (ex.: 11 98765-4321)');
     // O código nunca é registrado em log/auditoria; o telefone só parcialmente.
     await this.audit.forUser(u, 'whatsapp.pairing_code_requested', 'whatsapp_account', id, { phone: `${phone.slice(0, 4)}****${phone.slice(-2)}` });

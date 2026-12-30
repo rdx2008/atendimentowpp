@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretBox, hmacSha256Hex } from './crypto';
 import { CloudApiProvider } from './whatsapp/cloud-api';
-import { EvolutionProvider } from './whatsapp/evolution';
+import { EvolutionAlreadyPairedError, EvolutionProvider, pairingPhoneDigits } from './whatsapp/evolution';
 import type { ProviderAccount } from './whatsapp/types';
 import { formatGoogleDateTime } from './google/ads';
 
@@ -189,6 +189,7 @@ describe('EvolutionProvider — código de pareamento', () => {
       'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1' }] }),
       'POST /webhook/set/inst1': () => ({ body: {} }),
       'GET /instance/connectionState/inst1': () => ({ body: { instance: { instanceName: 'inst1', state: 'connecting' } } }),
+      'GET /instance/connect/inst1': () => ({ body: { pairingCode: null, code: '2@old', base64: 'data:image/png;base64,OLD', count: 3 } }),
       'DELETE /instance/logout/inst1': () => ({ body: { status: 'SUCCESS' } }),
       // 1ª resposta ainda sem código; a 2ª já traz o código pedido ao WhatsApp.
       'GET /instance/connect/inst1?number=5511987654321': () => {
@@ -202,6 +203,65 @@ describe('EvolutionProvider — código de pareamento', () => {
     expect(keys).toContain('DELETE /instance/logout/inst1');
     expect(keys.indexOf('DELETE /instance/logout/inst1')).toBeLessThan(keys.indexOf('GET /instance/connect/inst1?number=5511987654321'));
     expect(connects).toBe(2);
+  });
+
+  it('após reiniciar, ignora o código da sessão anterior até chegar um novo', async () => {
+    let connects = 0;
+    mockEvolution({
+      // ownerJid de uma conexão antiga, mas com QR emitido depois (connecting): sessão sem credenciais.
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1', ownerJid: '5511987654321@s.whatsapp.net', connectionStatus: 'connecting' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { state: 'connecting' } } }),
+      'GET /instance/connect/inst1': () => ({ body: { pairingCode: 'OLDC0DE1', code: '2@old', base64: 'b64-old', count: 4 } }),
+      'DELETE /instance/logout/inst1': () => ({ body: { status: 'SUCCESS' } }),
+      // A Evolution não limpa o código ao reiniciar: as primeiras respostas repetem o antigo
+      // (já com o contador do novo QR), só depois vem o código do novo socket.
+      'GET /instance/connect/inst1?number=5511912345678': () => {
+        connects++;
+        return { body: connects < 3 ? { pairingCode: 'OLDC0DE1', base64: 'b64-old', count: 4 + connects } : { pairingCode: 'NEWC0DE2', base64: 'b64-new', count: 6 } };
+      },
+    });
+    const r = await p.connect(evoAccount, { pairingPhone: '5511912345678' });
+    expect(r).toMatchObject({ status: 'QR_REQUIRED', pairingCode: 'NEWC0DE2', qrCodeBase64: 'b64-new' });
+    expect(r.pairingCodeError).toBeUndefined();
+    expect(connects).toBe(3);
+  });
+
+  it('sem código novo a tempo: não devolve o código antigo e informa o erro', async () => {
+    mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { state: 'connecting' } } }),
+      'GET /instance/connect/inst1': () => ({ body: { pairingCode: 'OLDC0DE1', base64: 'b64-old', count: 2 } }),
+      'DELETE /instance/logout/inst1': () => ({ body: { status: 'SUCCESS' } }),
+      'GET /instance/connect/inst1?number=5511912345678': () => ({ body: { pairingCode: 'OLDC0DE1', base64: 'b64-old', count: 2 } }),
+    });
+    const r = await p.connect(evoAccount, { pairingPhone: '5511912345678' });
+    expect(r.pairingCode).toBeNull();
+    expect(r.qrCodeBase64).toBeNull();
+    expect(r.pairingCodeError).toMatch(/novo código/);
+  });
+
+  it('sessão pareada reconectando: não faz logout e recusa gerar o código', async () => {
+    const calls = mockEvolution({
+      'GET /instance/fetchInstances?instanceName=inst1': () => ({ body: [{ name: 'inst1', ownerJid: '5511987654321@s.whatsapp.net', connectionStatus: 'open' }] }),
+      'POST /webhook/set/inst1': () => ({ body: {} }),
+      'GET /instance/connectionState/inst1': () => ({ body: { instance: { state: 'connecting' } } }),
+    });
+    await expect(p.connect(evoAccount, { pairingPhone: '5511987654321' })).rejects.toBeInstanceOf(EvolutionAlreadyPairedError);
+    expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    expect(calls.some((c) => c.key.startsWith('GET /instance/connect/'))).toBe(false);
+  });
+
+  it('pairingPhoneDigits mantém o número como digitado (sem inserir o nono dígito)', () => {
+    expect(pairingPhoneDigits('(11) 8765-4321')).toBe('551187654321');
+    expect(pairingPhoneDigits('+55 11 8765-4321')).toBe('551187654321');
+    expect(pairingPhoneDigits('11 98765-4321')).toBe('5511987654321');
+    expect(pairingPhoneDigits('011 98765-4321')).toBe('5511987654321');
+    expect(pairingPhoneDigits('+351 912 345 678')).toBe('351912345678');
+    expect(pairingPhoneDigits('00351912345678')).toBe('351912345678');
+    expect(pairingPhoneDigits('+55 11 123')).toBeNull();
+    expect(pairingPhoneDigits('123')).toBeNull();
   });
 
   it('instância fechada: não faz logout; já conectada: devolve CONNECTED', async () => {

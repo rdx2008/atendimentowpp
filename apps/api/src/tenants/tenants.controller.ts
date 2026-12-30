@@ -78,15 +78,19 @@ export class TenantsController {
       if (!existing && !ownerPassword && !this.email.enabled) {
         throw new BadRequestException('Informe a senha do proprietário (o envio de e-mail não está configurado)');
       }
-      const owner =
+      let owner =
         existing ??
         (await tx.user.create({
           data: { name: body.owner.name, email: body.owner.email, passwordHash, ...(ownerPassword ? {} : { status: 'INVITED' as const }) },
         }));
+      // Proprietário já cadastrado, mas com convite pendente: a senha informada ativa a conta (sem novo convite).
+      const ownerActivated = !!existing && existing.status === 'INVITED' && !!ownerPassword && (await this.tokens.activateInvited(tx, existing.id, passwordHash));
+      if (ownerActivated) owner = { ...owner, status: 'ACTIVE', passwordHash };
       await tx.tenantUser.create({ data: { tenantId: t.id, userId: owner.id, role: 'OWNER' } });
-      return { t, owner, ownerExisted: !!existing };
+      return { t, owner, ownerExisted: !!existing, ownerActivated };
     });
-    const { t: created, owner, ownerExisted } = tenant;
+    const { t: created, owner, ownerExisted, ownerActivated } = tenant;
+    if (ownerActivated) await this.tokens.flushMembershipCache(owner.id);
 
     // Proprietário pendente recebe convite; conta já existente e ativa recebe aviso de acesso.
     const ownerInvited = owner.status === 'INVITED' && this.email.enabled;

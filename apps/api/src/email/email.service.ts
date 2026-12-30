@@ -37,9 +37,13 @@ export class EmailService {
     });
   }
 
-  /** Endereço do painel para os links do e-mail: domínio próprio da empresa (se acessado por ele) ou APP_URL. */
-  async panelBaseUrl(host: string | null | undefined): Promise<string> {
+  /**
+   * Endereço do painel para os links do e-mail: o domínio próprio acessado, somente quando pertence à empresa
+   * informada (`tenantId`); caso contrário, APP_URL. O host vem da requisição e não é confiável por si só.
+   */
+  async panelBaseUrl(host: string | null | undefined, tenantId: string | null | undefined): Promise<string> {
+    if (!host || !tenantId) return this.env.APP_URL;
     const tenant = await this.domains.tenantForHost(host);
-    return tenant && host ? `https://${host}` : this.env.APP_URL;
+    return tenant?.id === tenantId ? `https://${host}` : this.env.APP_URL;
   }
 }

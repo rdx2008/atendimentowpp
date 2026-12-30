@@ -3,7 +3,7 @@ import type { HealthStatus, Prisma } from '@lead/database';
 import { HealthCheckJob, REALTIME_EVENTS, tenantAdminRoom } from '@lead/shared';
 import type { WorkerContext } from '../context';
 import { safeFetchText } from '../net-guard';
-import { alertKey, sendTenantAlert } from './emails';
+import { sendTenantAlert } from './emails';
 
 interface CheckResult {
   websiteId?: string | null;
@@ -179,11 +179,13 @@ async function checkTenant(ctx: WorkerContext, tenantId: string): Promise<number
     const errors = results.filter((r) => r.status === 'ERROR');
     if (errors.length) {
       ctx.emit([tenantAdminRoom(tenantId)], REALTIME_EVENTS.ALERT, { level: 'warning', message: `${errors.length} verificação(ões) com erro no monitoramento`, items: errors.slice(0, 5) });
-      // E-mail para proprietários/admins: o mesmo conjunto de falhas só é reenviado após 6 h.
+      // E-mail para proprietários/admins, deduplicado por verificação: cada falha é avisada
+      // no máximo uma vez a cada 6 h, mesmo que outras verificações oscilem entre OK e erro.
       const siteDomain = new Map(websites.map((w) => [w.id, w.domain]));
       const integrationName = new Map(integrations.map((i) => [i.id, i.name]));
       await sendTenantAlert(ctx, tenantId, {
-        key: `health-${alertKey(errors.map((r) => [r.integrationType, r.integrationId ?? r.websiteId ?? '', r.checkType].join('|')))}`,
+        key: 'health',
+        itemKeys: errors.map((r) => [r.integrationType, r.integrationId ?? r.websiteId ?? '', r.checkType].join('|')),
         title: 'Falhas no monitoramento',
         items: errors.map((r) => {
           const label = CHECK_LABELS[r.checkType] ?? r.checkType;

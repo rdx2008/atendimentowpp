@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { CheckCircle2, Copy, KeyRound, QrCode, RefreshCw, Smartphone } from 'lucide-react';
-import { formatPhone, normalizePhone, REALTIME_EVENTS } from '@lead/shared';
+import { formatPhone, REALTIME_EVENTS } from '@lead/shared';
 import { api, ApiError, errorMessage } from '@/lib/api';
 import { useRealtime } from '@/lib/auth';
 import type { WhatsAppAccount } from '@/lib/types';
@@ -56,9 +56,27 @@ function phoneForInput(phone: string | null | undefined): string {
   return phone.startsWith('55') ? formatPhone(phone).replace(/^\+55\s*/, '') : `+${phone}`;
 }
 
+/**
+ * Número usado no pareamento (espelha `pairingPhoneDigits` de @lead/integrations): só dígitos,
+ * com 55 quando não há DDI, sem inserir o nono dígito — o código vale para o número exato da
+ * conta no WhatsApp, e contas antigas podem estar registradas sem o 9.
+ */
+function pairingDigits(raw: string): string | null {
+  const international = /^\s*(\+|00)/.test(raw || '');
+  let d = (raw || '').replace(/\D/g, '');
+  if (international) {
+    d = d.replace(/^00/, '');
+  } else {
+    if (d.startsWith('0') && (d.length === 11 || d.length === 12)) d = d.slice(1);
+    if (d.length === 10 || d.length === 11) d = '55' + d;
+  }
+  const valid = d.startsWith('55') ? d.length === 12 || d.length === 13 : d.length >= 10 && d.length <= 15;
+  return valid ? d : null;
+}
+
 function validatePhone(raw: string): string | null {
   if (raw.replace(/\D/g, '').length < 10) return 'Informe o número com DDD, ex.: (11) 98765-4321';
-  if (!normalizePhone(raw)) return 'Telefone inválido';
+  if (!pairingDigits(raw)) return 'Telefone inválido';
   return null;
 }
 
@@ -360,7 +378,7 @@ export function EvolutionConnectDialog({
     <Field
       label="Número do WhatsApp que será conectado"
       error={phoneError ?? undefined}
-      hint="Com DDD, ex.: (11) 98765-4321. De outro país: inclua o DDI (ex.: +351 912 345 678). O código só funciona nesse número."
+      hint="Com DDD, ex.: (11) 98765-4321, exatamente como está no WhatsApp (com ou sem o 9). De outro país: inclua o DDI (ex.: +351 912 345 678). O código só funciona nesse número."
     >
       <Input
         value={phone}
@@ -420,7 +438,7 @@ export function EvolutionConnectDialog({
           ) : mode === 'pairing' ? (
             <div className="grid gap-6 md:grid-cols-[minmax(0,280px)_1fr]">
               <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-muted/40 p-5 text-center">
-                <p className="text-xs text-muted-foreground">Código para {pairingPhone ? formatPhone(normalizePhone(pairingPhone) ?? pairingPhone) : 'o número'}</p>
+                <p className="text-xs text-muted-foreground">Código para {pairingPhone ? formatPhone(pairingDigits(pairingPhone) ?? pairingPhone) : 'o número'}</p>
                 {pairingCode ? (
                   <>
                     <p
@@ -464,8 +482,8 @@ export function EvolutionConnectDialog({
               <div className="flex flex-col gap-4 text-sm">
                 {error && <Alert tone="danger" title="Não foi possível gerar o código">{error}</Alert>}
                 {pairingError && !pairingCode && (
-                  <Alert tone="warning" title="O WhatsApp recusou gerar o código">
-                    Confira se o número é exatamente o do celular ou conecte pelo QR Code. Detalhe: {pairingError}
+                  <Alert tone="warning" title="O código não foi gerado">
+                    {pairingError} Confira se o número é exatamente o do celular (tente com e sem o 9 depois do DDD) ou conecte pelo QR Code.
                   </Alert>
                 )}
                 <div>
@@ -485,6 +503,10 @@ export function EvolutionConnectDialog({
                 </div>
                 <p className="flex items-start gap-2 text-xs text-muted-foreground">
                   <Smartphone className="mt-0.5 h-4 w-4 shrink-0" /> O código vale por cerca de 1 minuto. Se expirar, toque em “Gerar novo código”.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  O WhatsApp recusou o código? Algumas contas antigas estão registradas sem o 9 depois do DDD: toque em “Alterar número” e tente de novo sem o 9 (ou
+                  com ele, se digitou sem).
                 </p>
                 <UnofficialWarning />
               </div>

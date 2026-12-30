@@ -71,6 +71,31 @@ describe('sendTenantAlert', () => {
     expect(added).toHaveLength(2);
   });
 
+  it('com itemKeys deduplica por item: só itens novos entram no e-mail', async () => {
+    const { ctx, raw, added } = fakeCtx();
+    const health = (keys: string[]) => ({ key: 'health', title: 'Falhas', items: keys.map((k) => `Falha ${k}`), itemKeys: keys, path: '/tags' });
+    // A persiste; B oscila entre erro e OK; C aparece depois.
+    expect(await sendTenantAlert(ctx, 't1', health(['A']))).toBe(2);
+    expect(await sendTenantAlert(ctx, 't1', health(['A', 'B']))).toBe(2);
+    expect(await sendTenantAlert(ctx, 't1', health(['A']))).toBe(0);
+    expect(await sendTenantAlert(ctx, 't1', health(['A', 'B']))).toBe(0);
+    expect(await sendTenantAlert(ctx, 't1', health(['B', 'A', 'C']))).toBe(2);
+    expect(added.map((j) => j.data.data.items)).toEqual([['Falha A'], ['Falha A'], ['Falha B'], ['Falha B'], ['Falha C'], ['Falha C']]);
+    expect(raw.redis.set).toHaveBeenCalledWith(expect.stringMatching(/^alertmail:t1:health:[0-9a-f]{32}$/), '1', 'EX', 21600, 'NX');
+  });
+
+  it('com itemKeys libera só as chaves gravadas se o agendamento falhar', async () => {
+    const { ctx, raw, added } = fakeCtx();
+    const health = (keys: string[]) => ({ key: 'health', title: 'Falhas', items: keys.map((k) => `Falha ${k}`), itemKeys: keys, path: '/tags' });
+    await sendTenantAlert(ctx, 't1', health(['A']));
+    raw.system.tenantUser.findMany.mockRejectedValueOnce(new Error('db fora'));
+    expect(await sendTenantAlert(ctx, 't1', health(['A', 'B']))).toBe(0);
+    expect(raw.redis.del).toHaveBeenCalledOnce();
+    expect((raw.redis.del.mock.calls[0] as any[]).length).toBe(1);
+    expect(await sendTenantAlert(ctx, 't1', health(['A', 'B']))).toBe(2);
+    expect(added.at(-1).data.data.items).toEqual(['Falha B']);
+  });
+
   it('usa o domínio próprio ativo da empresa', async () => {
     const { ctx, raw, added } = fakeCtx();
     raw.system.tenant.findUnique.mockResolvedValueOnce({ name: 'Loja', status: 'ACTIVE', notifyEmailAlerts: true, customDomain: 'painel.loja.com', customDomainStatus: 'ACTIVE' } as any);

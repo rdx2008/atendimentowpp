@@ -17,7 +17,7 @@ Este guia leva a plataforma do repositório Git até produção num servidor com
 1. No Coolify: **Projects → (seu projeto) → Environment `production` → + New**.
 2. Origem do código:
    - **GitHub App** (recomendado): conecte a conta `rdx2008` e escolha o repositório `atendimentowpp`. Com isso o Coolify **faz deploy sozinho a cada `git push`** na branch `main` (opção *Auto Deploy*, ligada por padrão).
-   - **Public Repository**: cole `https://github.com/rdx2008/atendimentowpp`. Funciona, mas sem deploy automático no push (use o webhook da seção 12).
+   - **Public Repository**: cole `https://github.com/rdx2008/atendimentowpp`. Funciona, mas sem deploy automático no push (use o webhook da seção 13).
 3. Branch: `main`. **Build Pack: `Docker Compose`**. Arquivo: `/docker-compose.yml`.
 4. Salve. O Coolify lê o compose e lista os serviços: `postgres`, `redis`, `minio`, `migrate`, `api`, `worker`, `web` e `backup`. A Evolution API **não** faz parte da stack: o sistema usa a sua instalação já existente.
 
@@ -70,8 +70,8 @@ O SSL (Let's Encrypt) é emitido pelo proxy do Coolify, e as URLs internas acomp
 
 | Variável | Para quê |
 |---|---|
-| `META_APP_SECRET` | WhatsApp Cloud API oficial e login com Facebook (seção 9) |
-| `META_APP_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN` | Botões "Conectar com Facebook/Google" para contas de anúncio (seção 9) |
+| `META_APP_SECRET` | WhatsApp Cloud API oficial e login com Facebook (seção 10) |
+| `META_APP_ID`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN` | Botões "Conectar com Facebook/Google" para contas de anúncio (seção 10) |
 | `GOOGLE_ADS_API_VERSION`, `META_GRAPH_VERSION` | Versões das APIs (padrão `v26` e `v27.0`). Atualize quando o Google/Meta anunciarem a desativação da versão em uso |
 | `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY`, `BACKUP_S3_REGION` | Backup diário fora da VPS (recomendado) |
 | `EVOLUTION_WEBHOOK_BASE_URL` | Endereço que a Evolution usa para chamar a `api` (padrão: o domínio público da `api`) |
@@ -98,11 +98,14 @@ Confira em `<domínio da api>/api/v1/health` → `{"status":"ok",...}`.
 
 ## 7. Conectar WhatsApp
 
-### 7.1 Por QR Code (Evolution API)
+### 7.1 Por QR Code ou código de pareamento (Evolution API)
 
-1. Entre na empresa → **Integrações → WhatsApp → Conectar via QR Code**.
-2. No celular: **WhatsApp → Aparelhos conectados → Conectar aparelho** e leia o QR Code. O QR se renova sozinho (~40s).
-3. O status muda para **Conectado** em tempo real.
+1. Entre na empresa → **Integrações → WhatsApp → Conectar** (Evolution) e escolha a forma:
+   - **QR Code:** no celular, **WhatsApp → Aparelhos conectados → Conectar aparelho** e leia o QR Code. Ele se renova sozinho (~40 s).
+   - **Código de pareamento** (sem câmera, útil quando o celular está longe do computador): informe o número do WhatsApp com DDD. A plataforma mostra um código de 8 caracteres. No celular: **WhatsApp → Aparelhos conectados → Conectar aparelho → Conectar com número de telefone** e digite o código. O código vale cerca de 1 minuto; use **Gerar novo código** se expirar.
+2. O status muda para **Conectado** em tempo real.
+
+> O código de pareamento só funciona no número informado. Se o WhatsApp recusar, confira o número (com o 9º dígito) ou use o QR Code.
 
 > ⚠️ Conexão **não oficial**. Pode levar ao bloqueio do número. Não use para disparos em massa. Para volume alto, use a Cloud API.
 
@@ -117,7 +120,32 @@ A plataforma fala com a sua Evolution por `EVOLUTION_API_URL`, e ela entrega os 
 2. Defina `META_APP_SECRET` no Coolify e faça redeploy.
 3. Na plataforma: **Integrações → WhatsApp → Conectar Cloud API** com `phone_number_id`, `WABA ID` e o token de usuário do sistema.
 
-## 8. Instalar o rastreador nos sites
+## 8. E-mail (SMTP)
+
+Com o SMTP configurado, a plataforma envia:
+- **Redefinição de senha** ("Esqueci minha senha" na tela de login; link válido por 1 hora, uso único);
+- **Convites**: ao adicionar um membro (ou criar uma empresa) sem senha, a pessoa recebe um link para definir a própria senha (válido por 7 dias; dá para reenviar);
+- **Alertas** de monitoramento e de conversões rejeitadas para proprietários e admins (no máximo um por problema a cada 6 horas; cada empresa pode desligar em **Configurações → Notificações**).
+
+Sem SMTP, nada disso é enviado: o admin continua definindo a senha inicial dos usuários.
+
+Defina no Coolify e faça **Redeploy**:
+
+| Variável | Exemplo |
+|---|---|
+| `SMTP_HOST` | `smtp-relay.brevo.com`, `email-smtp.us-east-1.amazonaws.com`, `smtp.gmail.com` |
+| `SMTP_PORT` | `587` (STARTTLS) ou `465` (TLS direto) |
+| `SMTP_USER` / `SMTP_PASSWORD` | usuário e senha/chave SMTP do provedor |
+| `SMTP_FROM` | `Sua Plataforma <no-reply@seudominio.com.br>` |
+| `PLATFORM_NAME` | nome exibido nos e-mails e no app autenticador (padrão `Lead Platform`) |
+| `SMTP_SECURE` | deixe vazio (automático: TLS direto na 465; STARTTLS **obrigatório** na 587 quando há usuário/senha). `none` desliga a exigência de TLS — só para um relay local confiável |
+
+Dicas:
+- Use um provedor transacional (Brevo, Amazon SES, Resend, Postmark, Mailgun) e configure **SPF, DKIM e DMARC** do domínio do remetente; sem isso, os e-mails caem no spam.
+- Gmail/Google Workspace: use uma **senha de app** (com verificação em 2 etapas ativa); há limite diário de envio.
+- Depois do deploy, teste em **Configurações → Notificações → Enviar e-mail de teste**.
+
+## 9. Instalar o rastreador nos sites
 
 **Rastreamento → Novo site**, depois copie o snippet para o `<head>` do site:
 
@@ -127,11 +155,11 @@ A plataforma fala com a sua Evolution por `EVOLUTION_API_URL`, e ela entrega os 
 
 Para gestão de consentimento (modo `REQUIRED`), chame `window.leadPlatform.consent(true)` quando o visitante aceitar.
 
-## 9. Login com Google e Facebook para contas de anúncio
+## 10. Login com Google e Facebook para contas de anúncio
 
 Com isso configurado, cada empresa conecta o Google Ads e o Meta Ads clicando em **Conectar com Google** / **Conectar com Facebook** em **Integrações → Anúncios**, sem copiar tokens. A configuração abaixo é feita **uma única vez, por você**, para a plataforma inteira. Sem ela, os botões aparecem desativados e continua disponível a conexão manual (avançado).
 
-### 9.1 Google Ads
+### 10.1 Google Ads
 
 1. **Developer token** (obrigatório para qualquer uso da API do Google Ads):
    - Crie (ou use) uma **conta de administrador (MCC)** do Google Ads em ads.google.com.
@@ -145,7 +173,7 @@ Com isso configurado, cada empresa conecta o Google Ads e o Meta Ads clicando em
 
 Ao conectar, a plataforma lista as contas acessíveis pelo login (incluindo as contas-clientes de uma MCC) e a empresa escolhe quais usar. Na aba **Destinos de conversão**, as ações de conversão da conta aparecem para escolha; só ações do tipo **Importação de cliques** recebem as conversões enviadas.
 
-### 9.2 Meta Ads
+### 10.2 Meta Ads
 
 1. Em developers.facebook.com → **Meus apps → Criar app** → tipo **Empresa**, vinculado ao seu Business Manager.
 2. Adicione o produto **Login do Facebook para Empresas** (ou Login do Facebook) e, em *URIs de redirecionamento do OAuth válidos*, cole `<domínio da api>/api/v1/ad-oauth/meta/callback`.
@@ -155,7 +183,7 @@ Ao conectar, a plataforma lista as contas acessíveis pelo login (incluindo as c
 
 > O acesso obtido pelo login com Facebook dura cerca de **60 dias**. O painel avisa quando está perto de expirar; basta clicar em **Reconectar**.
 
-## 10. Domínio próprio de uma empresa (opcional)
+## 11. Domínio próprio de uma empresa (opcional)
 
 Cada empresa pode, se quiser, acessar o painel por um endereço dela (ex.: `painel.empresa.com.br`), com o logo e a cor da marca. Quem não configurar continua usando o endereço principal.
 
@@ -173,7 +201,7 @@ Com o domínio ativo:
 
 > O redeploy reinicia os serviços da stack por alguns segundos: prefira ativar domínios novos em horário de pouco uso. Logo e cor podem ser usados sem domínio próprio.
 
-## 11. Backups
+## 12. Backups
 
 Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente às 04:00 UTC (`BACKUP_CRON`).
 
@@ -181,7 +209,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 - Restaurar: pare `api` e `worker`, rode `restore.sh db-AAAAMMDDTHHMMSSZ.dump.enc` e depois **redeploy** (o `migrate` reaplica papéis e permissões).
 - **Teste a restauração todo mês** num ambiente de homologação.
 
-## 12. Homologação e desenvolvimento
+## 13. Homologação e desenvolvimento
 
 - Crie o environment **staging** no mesmo projeto do Coolify apontando para a branch `develop`, com domínios próprios (`app.staging…`, `api.staging…`). Cada environment tem banco, volumes e segredos próprios.
 - Com 8 GB de RAM, prefira homologação numa VPS separada (veja a brecha A16 em `docs/ANALISE-DE-ESCOPO.md`).
@@ -189,7 +217,7 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
   - **GitHub App do Coolify** (mais simples): cada `git push` na `main` dispara o deploy.
   - **Depois do CI** (mais seguro): desligue o *Auto Deploy* no Coolify e crie no GitHub os secrets `COOLIFY_WEBHOOK_URL` (Deploy Webhook do recurso) e `COOLIFY_TOKEN` (API token do Coolify). O workflow `.github/workflows/ci.yml` faz build, testes (incluindo o isolamento por RLS), sobe a stack completa do `docker-compose.yml` para testá-la e só então dispara o deploy.
 
-## 13. Solução de problemas
+## 14. Solução de problemas
 
 | Sintoma | Causa provável |
 |---|---|
@@ -199,6 +227,8 @@ Com as variáveis `BACKUP_S3_*` definidas, o serviço `backup` roda diariamente 
 | QR Code não aparece | `EVOLUTION_API_URL` ou `EVOLUTION_API_KEY` errados, ou a sua Evolution está fora do ar: veja os logs da `api` |
 | QR lido, mas o status não muda / mensagens não chegam | A sua Evolution não alcança o domínio da `api`: teste o acesso de dentro dela ou ajuste `EVOLUTION_WEBHOOK_BASE_URL` |
 | Mídias recebidas não abrem | `DATABASE_SAVE_DATA_NEW_MESSAGE` desligado na sua Evolution |
+| E-mails não chegam | `SMTP_HOST`/credenciais errados (veja os logs do `worker`), ou caindo no spam por falta de SPF/DKIM |
+| Convidado não consegue entrar | O convite expirou (7 dias): reenvie em Configurações → Membros |
 | Domínio próprio fica em "Aguardando DNS" | O CNAME/A ainda não propagou ou aponta para outro lugar: confira o valor mostrado na tela |
 | "Conectar com Google" volta com erro ao concluir | Developer token sem *Basic Access* lendo conta real, ou URI de redirecionamento diferente da cadastrada no Google Cloud |
 | "Conectar com Facebook" não lista contas | O usuário não tem acesso às contas no Business Manager, ou o app ainda não tem `ads_read` aprovado |

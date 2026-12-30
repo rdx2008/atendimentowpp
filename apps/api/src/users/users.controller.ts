@@ -5,6 +5,8 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -68,6 +70,7 @@ export class UsersController {
 
   @Post('members')
   @RequirePermission('users.manage')
+  @RateLimit({ limit: 30, windowSeconds: 600, key: 'user' })
   async addMember(
     @CurrentUser() u: TenantUser,
     @Body(zod(createMemberSchema)) body: z.infer<typeof createMemberSchema>,
@@ -88,6 +91,20 @@ export class UsersController {
           data: { name: body.name, email: body.email, status: 'INVITED', passwordHash: await hash(randomToken(32)) },
         });
       }
+    } else if (user.status === 'INVITED' && body.password) {
+      // Convidado que ainda não definiu a senha: o administrador pode definir a senha inicial e ativar a conta.
+      // Só quando o convite é apenas desta empresa — senão o administrador conheceria a senha de uma conta
+      // com acesso a outra empresa.
+      const otherTenants = await this.db.system.tenantUser.count({ where: { userId: user.id, tenantId: { not: u.tenantId } } });
+      if (user.isSuperAdmin || (otherTenants > 0 && !u.isSuperAdmin)) {
+        throw new BadRequestException('Não é possível definir a senha deste usuário: ele deve concluir o cadastro pelo link do convite');
+      }
+      const passwordHash = await hash(body.password);
+      const userId = user.id;
+      const activated = await this.db.system.$transaction((tx) => this.tokens.activateInvited(tx, userId, passwordHash));
+      await this.tokens.flushMembershipCache(user.id);
+      if (activated) user = { ...user, status: 'ACTIVE', passwordHash };
+      else user = await this.db.system.user.findUniqueOrThrow({ where: { id: user.id } });
     }
     const previous = await this.db.system.tenantUser.findUnique({ where: { tenantId_userId: { tenantId: u.tenantId, userId: user.id } } });
     const member = await this.db.system.tenantUser.upsert({
@@ -97,11 +114,13 @@ export class UsersController {
     });
     await this.redis.client.del(membershipCacheKey(u.tenantId, user.id));
 
-    // Usuário pendente (novo sem senha ou convite anterior não aceito) recebe convite; conta ativa recebe aviso.
-    const invited = user.status === 'INVITED' && this.email.enabled;
-    if (invited) {
-      await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user });
-    } else if (existed && this.email.enabled && user.status === 'ACTIVE' && previous?.status !== 'ACTIVE') {
+    // Só quando o vínculo é novo ou estava desativado: usuário pendente (novo sem senha ou convite anterior
+    // não aceito) recebe convite; conta ativa recebe aviso. Reenvio para membro já ativo: resend-invite.
+    const joined = previous?.status !== 'ACTIVE';
+    let invited = false;
+    if (joined && user.status === 'INVITED' && this.email.enabled) {
+      invited = await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user });
+    } else if (joined && existed && this.email.enabled && user.status === 'ACTIVE') {
       const ctx = await this.inviteContext(u, req);
       await this.email.enqueue({
         template: 'member_added',
@@ -126,17 +145,25 @@ export class UsersController {
     if (!member) throw new NotFoundException();
     if (member.status !== 'ACTIVE') throw new BadRequestException('Reative o membro antes de reenviar o convite');
     if (member.user.status !== 'INVITED') throw new BadRequestException('Este usuário não tem convite pendente');
-    await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user: member.user });
+    if (!(await this.tokens.sendInvite({ ...(await this.inviteContext(u, req)), user: member.user }))) {
+      throw new HttpException(
+        { message: 'Um convite foi enviado há pouco para este usuário. Aguarde alguns minutos para reenviar.' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     await this.audit.forUser(u, 'member.invite_resent', 'user', userId);
     return { ok: true, invited: true, to: member.user.email };
   }
 
-  /** Empresa, remetente e endereço do painel usados nos e-mails de convite/aviso. */
+  /**
+   * Empresa, remetente e endereço do painel usados nos e-mails de convite/aviso. O domínio próprio acessado
+   * só entra no link se pertencer à empresa do convite; caso contrário, APP_URL.
+   */
   private async inviteContext(u: TenantUser, req: Request) {
     const [tenant, inviter, baseUrl] = await Promise.all([
       this.db.system.tenant.findUniqueOrThrow({ where: { id: u.tenantId }, select: { name: true } }),
       this.db.system.user.findUniqueOrThrow({ where: { id: u.userId }, select: { name: true } }),
-      this.email.panelBaseUrl(requestHost(req)),
+      this.email.panelBaseUrl(requestHost(req), u.tenantId),
     ]);
     return { tenantId: u.tenantId, tenantName: tenant.name, invitedBy: inviter.name, createdBy: u.userId, baseUrl };
   }
@@ -157,12 +184,15 @@ export class UsersController {
       const owners = await this.db.system.tenantUser.count({ where: { tenantId: u.tenantId, role: 'OWNER', status: 'ACTIVE' } });
       if (owners <= 1) throw new BadRequestException('A empresa precisa de ao menos um proprietário ativo');
     }
-    const updated = await this.db.system.tenantUser.update({ where: { id: member.id }, data: body });
+    const updated = await this.db.system.$transaction(async (tx) => {
+      // Convites pendentes para esta empresa caem antes (e na mesma transação) da desativação do vínculo.
+      if (body.status === 'DISABLED') await this.tokens.invalidateInvites(userId, u.tenantId, tx);
+      return tx.tenantUser.update({ where: { id: member.id }, data: body });
+    });
     await this.redis.client.del(membershipCacheKey(u.tenantId, userId));
     if (body.status === 'DISABLED') {
-      // Remove sessões que estavam nesta empresa e convites pendentes para ela.
+      // Remove sessões que estavam nesta empresa.
       await this.db.system.refreshToken.updateMany({ where: { userId, tenantId: u.tenantId, revokedAt: null }, data: { revokedAt: new Date() } });
-      await this.tokens.invalidateInvites(userId, u.tenantId);
     }
     await this.audit.forUser(u, 'member.updated', 'user', userId, body);
     return updated;

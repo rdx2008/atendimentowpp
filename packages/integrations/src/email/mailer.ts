@@ -5,6 +5,8 @@ export interface MailerConfig {
   host: string;
   port: number;
   secure: boolean;
+  /** Recusa enviar sem STARTTLS (evita que um intermediário remova o STARTTLS e capture a senha). */
+  requireTLS: boolean;
   user?: string;
   password?: string;
   from: string;
@@ -61,11 +63,17 @@ export function mailerConfigFromEnv(env: Env = process.env): MailerConfig | null
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error('SMTP_PORT inválida');
   const secureFlag = clean(env.SMTP_SECURE)?.toLowerCase();
   const user = clean(env.SMTP_USER);
+  // SMTP_SECURE: vazio = automático (TLS direto na porta 465; nas demais, STARTTLS);
+  // "true" = TLS direto; "false" = STARTTLS; "none" = sem exigir TLS (só para relay local
+  // confiável, ex.: Mailpit). Com autenticação (SMTP_USER) e sem TLS direto, o STARTTLS é
+  // obrigatório: se o servidor não oferecer, o envio falha em vez de mandar a senha e os
+  // links de redefinição/convite em texto puro. Sem autenticação, segue o STARTTLS oportunista.
+  const secure = secureFlag === 'true' || (secureFlag !== 'false' && secureFlag !== 'none' && port === 465);
   return {
     host,
     port,
-    // Vazio = automático: TLS direto na porta 465; nas demais, STARTTLS quando o servidor oferece.
-    secure: secureFlag === 'true' || (secureFlag !== 'false' && port === 465),
+    secure,
+    requireTLS: !secure && !!user && secureFlag !== 'none',
     user,
     password: user ? env.SMTP_PASSWORD ?? '' : undefined,
     from: mailFromEnv(env)!,
@@ -78,6 +86,7 @@ export function createMailerFromConfig(config: MailerConfig): Mailer {
     host: config.host,
     port: config.port,
     secure: config.secure,
+    requireTLS: config.requireTLS,
     auth: config.user ? { user: config.user, pass: config.password ?? '' } : undefined,
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,

@@ -70,7 +70,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 | M8 | Sessões sem campos de origem | ✅ Origem, campanha, click ids, fbp, fbc e ga_client_id na sessão. |
 | M9 | Moeda da conta de anúncio diferente da moeda da empresa | ⏳ Gasto guardado com moeda; falta conversão cambial. |
 | M10 | Alteração do valor da venda depois do envio | ⏳ Exige *conversion adjustments* do Google. |
-| M11 | Convite e redefinição de senha por e-mail | ⏳ A stack não tem SMTP. Hoje o admin define a senha inicial. |
+| M11 | Convite e redefinição de senha por e-mail | ✅ SMTP configurável: redefinição de senha (1 h, uso único, sem revelar contas), convites (7 dias, reenvio), alertas por e-mail com deduplicação e opção por empresa. |
 | M12 | A Evolution guarda cópia das mensagens no próprio banco | ⏳ A Evolution é externa (instalação do cliente): a anonimização LGPD da plataforma não apaga as cópias guardadas lá. Definir rotina de limpeza nela. |
 | M13 | Limitador de envio é global, não por número | ⏳ Criar um limitador por conta para reduzir o risco de banimento. |
 | M14 | A tabela de rotas (10.1) não tem update, delete, atribuição nem LGPD | ✅ API completa (ver `apps/api/src/**/*.controller.ts`). |
@@ -85,6 +85,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 |---|---|
 | Etiquetas de lead | ✅ Etiquetas por empresa (nome e cor), aplicadas em leads, com filtro na lista e exibição no funil. Isoladas por RLS, com teste automatizado. |
 | Marca da empresa | ✅ Logo (PNG/JPG/WEBP até 1 MB, SVG recusado por segurança) e cor principal aplicados no painel e no login. |
+| Código de pareamento (Evolution) | ✅ Conexão do WhatsApp por código de 8 caracteres digitado no celular, além do QR Code. |
 | Login com Google e Facebook para contas de anúncio | ✅ OAuth com o app da plataforma (configurado uma vez), escolha das contas após o login, reconexão, aviso de expiração do token da Meta (~60 dias) e `appsecret_proof`. Versões das APIs atualizadas (Google Ads v26, Meta v27.0). ⏳ Aprovações: Basic Access do developer token, verificação do app Google e App Review da Meta (`ads_read`). |
 | Domínio próprio (opcional) | ✅ Cadastro pela empresa, prova de propriedade por registro TXT, verificação automática de DNS e de roteamento HTTPS, login restrito aos usuários da empresa naquele domínio e origem liberada para o tempo real. ⏳ A ativação no Coolify é manual (colar a lista em *Domains* e fazer redeploy). Automatizar pela API do Coolify exige redeploy da stack a cada domínio novo. |
 
@@ -95,7 +96,7 @@ O maior risco novo vem do acréscimo pedido: **a conexão por QR Code (Evolution
 3. **Decisão sobre o QR Code (C2):** em quais planos oferecer e com qual termo de responsabilidade para o cliente.
 4. **Jurídico/LGPD:** DPA com os clientes, prazos de retenção e texto de consentimento do tracker.
 5. **Serviço headless** para a verificação 5 (Playwright em container separado).
-6. **SMTP** para convites, redefinição de senha e alertas por e-mail (hoje os alertas são só em tempo real no painel).
+6. ~~SMTP~~ ✅ implementado (configurar as variáveis `SMTP_*`).
 7. **Testes de carga** (Fase 7) para dimensionar a VPS antes da operação comercial.
 8. **Homologação** em servidor separado ou com limites de recursos.
 

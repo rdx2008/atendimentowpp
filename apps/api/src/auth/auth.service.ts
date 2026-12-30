@@ -60,12 +60,9 @@ export class AuthService {
   // ---------------------------------------------------------------- login
   async login(input: LoginInput, client: ClientInfo) {
     const user = await this.db.system.user.findUnique({ where: { email: input.email } });
-    if (user?.status === 'INVITED') {
-      await hash('dummy-password-timing');
-      throw new UnauthorizedException({ message: 'Conclua o cadastro pelo link do convite enviado por e-mail', code: 'INVITE_PENDING' });
-    }
     if (!user || user.status !== 'ACTIVE') {
-      // Mesmo custo de CPU para usuários inexistentes (evita enumeração por tempo).
+      // Mesmo custo de CPU e a mesma resposta para usuários inexistentes, desativados ou convidados
+      // ainda pendentes (evita enumeração por tempo ou por mensagem).
       await hash('dummy-password-timing');
       throw new UnauthorizedException(INVALID);
     }
@@ -273,9 +270,11 @@ export class AuthService {
   async changePassword(user: AuthUser, currentPassword: string, newPassword: string, client: ClientInfo) {
     const u = await this.db.system.user.findUniqueOrThrow({ where: { id: user.userId } });
     if (!(await verify(u.passwordHash, currentPassword))) throw new BadRequestException('Senha atual incorreta');
-    await this.db.system.user.update({
-      where: { id: u.id },
-      data: { passwordHash: await hash(newPassword), passwordChangedAt: new Date() },
+    const passwordHash = await hash(newPassword);
+    await this.db.system.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: u.id }, data: { passwordHash, passwordChangedAt: new Date() } });
+      // Links de redefinição pedidos antes da troca deixam de valer.
+      await this.tokens.invalidateAll(tx, u.id, 'PASSWORD_RESET');
     });
     await this.revokeAllForUser(u.id);
     await this.audit.log({ tenantId: user.tenantId, userId: u.id, action: 'auth.password_changed', ip: user.ip });
@@ -289,10 +288,22 @@ export class AuthService {
    */
   async requestPasswordReset(email: string, client: ClientInfo) {
     if (!this.email.enabled) return;
-    const user = await this.db.system.user.findUnique({ where: { email }, select: { id: true, name: true, email: true, status: true } });
+    const user = await this.db.system.user.findUnique({
+      where: { email },
+      select: { id: true, name: true, email: true, status: true, isSuperAdmin: true },
+    });
     if (!user || user.status === 'DISABLED') return;
     const raw = await this.tokens.issue(user.id, 'PASSWORD_RESET', { ttlMs: PASSWORD_RESET_TTL_MINUTES * 60000 });
-    const base = await this.email.panelBaseUrl(client.host);
+    // O host vem da requisição: o domínio próprio só é usado no link se o usuário for membro ativo da empresa
+    // dona dele (nunca para Super Admin). Caso contrário, APP_URL — o link não pode cair no domínio de outra empresa.
+    const domainTenant = user.isSuperAdmin ? null : await this.domains.tenantForHost(client.host);
+    const member = domainTenant
+      ? await this.db.system.tenantUser.findUnique({
+          where: { tenantId_userId: { tenantId: domainTenant.id, userId: user.id } },
+          select: { status: true },
+        })
+      : null;
+    const base = await this.email.panelBaseUrl(client.host, member?.status === 'ACTIVE' ? domainTenant!.id : null);
     await this.email.enqueue({
       template: 'password_reset',
       to: user.email,
@@ -311,6 +322,8 @@ export class AuthService {
   async resetPassword(rawToken: string, password: string, client: ClientInfo) {
     const token = await this.tokens.findValid(rawToken, 'PASSWORD_RESET');
     if (!token || token.user.status === 'DISABLED') throw new BadRequestException(INVALID_RESET);
+    // Link pedido antes da última troca de senha não vale mais.
+    if (token.user.passwordChangedAt && token.createdAt < token.user.passwordChangedAt) throw new BadRequestException(INVALID_RESET);
     const passwordHash = await hash(password);
     await this.db.system.$transaction(async (tx) => {
       if (!(await this.tokens.consume(tx, token.id))) throw new BadRequestException(INVALID_RESET);
@@ -371,7 +384,12 @@ export class AuthService {
         },
       });
       await this.tokens.invalidateAll(tx, token.userId);
-      await tx.tenantUser.updateMany({ where: { tenantId: tenant.id, userId: token.userId }, data: { status: 'ACTIVE' } });
+      // Condicional: um vínculo desativado ao mesmo tempo pelo administrador não é reativado pelo aceite.
+      const { count } = await tx.tenantUser.updateMany({
+        where: { tenantId: tenant.id, userId: token.userId, status: { not: 'DISABLED' } },
+        data: { status: 'ACTIVE' },
+      });
+      if (count === 0) throw new BadRequestException(INVALID_INVITE);
     });
     await this.flushUserCache(token.userId);
     await this.audit.log({ tenantId: tenant.id, userId: token.userId, action: 'auth.invite_accepted', entityType: 'user', entityId: token.userId, ip: client.ip });

@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthTokenType, TxClient } from '@lead/database';
 import { randomToken, sha256Hex } from '@lead/integrations';
+import { membershipCacheKey } from '../common/auth.guard';
 import { DbService } from '../common/db.service';
+import { RedisService } from '../common/redis.service';
 import { EmailService } from './email.service';
 
 export const PASSWORD_RESET_TTL_MINUTES = 60;
 export const INVITE_TTL_DAYS = 7;
+/** Intervalo mínimo entre dois e-mails de convite para o mesmo usuário na mesma empresa. */
+export const INVITE_COOLDOWN_SECONDS = 120;
 
 interface InviteTarget {
   user: { id: string; name: string; email: string };
@@ -25,9 +29,16 @@ interface InviteTarget {
  */
 @Injectable()
 export class AuthTokensService {
-  constructor(private readonly db: DbService, private readonly email: EmailService) {}
+  constructor(
+    private readonly db: DbService,
+    private readonly email: EmailService,
+    private readonly redis: RedisService,
+  ) {}
 
-  /** Cria um token novo, invalidando os anteriores ainda não usados do mesmo tipo. Retorna o valor bruto. */
+  /**
+   * Cria um token novo, invalidando os anteriores ainda não usados do mesmo tipo. Retorna o valor bruto.
+   * Convites só invalidam os convites anteriores da mesma empresa (convites de outras empresas seguem valendo).
+   */
   async issue(
     userId: string,
     type: AuthTokenType,
@@ -35,9 +46,10 @@ export class AuthTokensService {
   ): Promise<string> {
     const raw = randomToken(32);
     const now = new Date();
+    const inviteTenantId = opts.inviteTenantId ?? null;
     await this.db.system.$transaction([
       this.db.system.authToken.updateMany({
-        where: { userId, type, usedAt: null, expiresAt: { gt: now } },
+        where: { userId, type, usedAt: null, expiresAt: { gt: now }, ...(type === 'INVITE' ? { inviteTenantId } : {}) },
         data: { expiresAt: now },
       }),
       this.db.system.authToken.create({
@@ -45,8 +57,10 @@ export class AuthTokensService {
           userId,
           type,
           tokenHash: sha256Hex(raw),
-          inviteTenantId: opts.inviteTenantId ?? null,
+          inviteTenantId,
           createdBy: opts.createdBy ?? null,
+          // Relógio da aplicação (o mesmo de passwordChangedAt), usado para descartar links anteriores à troca de senha.
+          createdAt: now,
           expiresAt: new Date(now.getTime() + opts.ttlMs),
         },
       }),
@@ -75,31 +89,66 @@ export class AuthTokensService {
   }
 
   /** Invalida os convites pendentes de um usuário para uma empresa (vínculo desativado). */
-  async invalidateInvites(userId: string, tenantId: string) {
+  async invalidateInvites(userId: string, tenantId: string, tx: TxClient = this.db.system) {
     const now = new Date();
-    await this.db.system.authToken.updateMany({
+    await tx.authToken.updateMany({
       where: { userId, type: 'INVITE', inviteTenantId: tenantId, usedAt: null, expiresAt: { gt: now } },
       data: { expiresAt: now },
     });
   }
 
-  /** Gera o convite (7 dias) e enfileira o e-mail com o link de aceite. */
-  async sendInvite(t: InviteTarget) {
-    const raw = await this.issue(t.user.id, 'INVITE', {
-      ttlMs: INVITE_TTL_DAYS * 86400000,
-      inviteTenantId: t.tenantId,
-      createdBy: t.createdBy,
+  /**
+   * Gera o convite (7 dias) e enfileira o e-mail com o link de aceite.
+   * Retorna false (sem enviar) se já houve um convite para o mesmo usuário e empresa há menos de
+   * INVITE_COOLDOWN_SECONDS — evita disparo repetido de e-mails.
+   */
+  async sendInvite(t: InviteTarget): Promise<boolean> {
+    const cooldownKey = `invite-cooldown:${t.tenantId}:${t.user.id}`;
+    const acquired = await this.redis.client.set(cooldownKey, '1', 'EX', INVITE_COOLDOWN_SECONDS, 'NX');
+    if (!acquired) return false;
+    try {
+      const raw = await this.issue(t.user.id, 'INVITE', {
+        ttlMs: INVITE_TTL_DAYS * 86400000,
+        inviteTenantId: t.tenantId,
+        createdBy: t.createdBy,
+      });
+      await this.email.enqueue({
+        template: 'invite',
+        to: t.user.email,
+        data: {
+          name: t.user.name,
+          tenantName: t.tenantName,
+          invitedBy: t.invitedBy,
+          acceptUrl: `${t.baseUrl}/convite?token=${encodeURIComponent(raw)}`,
+          expiresInDays: INVITE_TTL_DAYS,
+        },
+      });
+    } catch (err) {
+      // Nada foi enviado: libera o intervalo para uma nova tentativa.
+      await this.redis.client.del(cooldownKey).catch(() => undefined);
+      throw err;
+    }
+    return true;
+  }
+
+  /**
+   * Usuário convidado (ainda INVITED) recebe a senha definida pelo administrador e fica ativo.
+   * Condicional ao status: não sobrescreve a senha de quem já concluiu o cadastro. Os links pendentes
+   * (convites e redefinições) deixam de valer. Chame flushMembershipCache depois da transação.
+   */
+  async activateInvited(tx: TxClient, userId: string, passwordHash: string): Promise<boolean> {
+    const { count } = await tx.user.updateMany({
+      where: { id: userId, status: 'INVITED' },
+      data: { passwordHash, status: 'ACTIVE', passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null },
     });
-    await this.email.enqueue({
-      template: 'invite',
-      to: t.user.email,
-      data: {
-        name: t.user.name,
-        tenantName: t.tenantName,
-        invitedBy: t.invitedBy,
-        acceptUrl: `${t.baseUrl}/convite?token=${encodeURIComponent(raw)}`,
-        expiresInDays: INVITE_TTL_DAYS,
-      },
-    });
+    if (count === 0) return false;
+    await this.invalidateAll(tx, userId);
+    return true;
+  }
+
+  /** Remove o cache de vínculo do usuário em todas as empresas (status do usuário mudou). */
+  async flushMembershipCache(userId: string) {
+    const rows = await this.db.system.tenantUser.findMany({ where: { userId }, select: { tenantId: true } });
+    await this.redis.client.del(membershipCacheKey(null, userId), ...rows.map((r) => membershipCacheKey(r.tenantId, userId)));
   }
 }

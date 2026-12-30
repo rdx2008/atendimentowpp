@@ -117,6 +117,25 @@ describe('configuração SMTP', () => {
     expect(mailerConfigFromEnv({ SMTP_HOST: 'smtp.x.com', SMTP_PORT: '465' })!.secure).toBe(true);
     expect(mailerConfigFromEnv({ SMTP_HOST: 'smtp.x.com', SMTP_PORT: '465', SMTP_SECURE: 'false' })!.secure).toBe(false);
     expect(mailerConfigFromEnv({ SMTP_HOST: 'smtp.x.com', SMTP_PORT: '2525', SMTP_SECURE: 'true' })!.secure).toBe(true);
+    expect(mailerConfigFromEnv({ SMTP_HOST: 'smtp.x.com', SMTP_PORT: '465', SMTP_SECURE: 'none' })!.secure).toBe(false);
+  });
+
+  it('STARTTLS obrigatório com autenticação e sem TLS direto', () => {
+    const auth = { SMTP_HOST: 'smtp.x.com', SMTP_USER: 'u@x.com', SMTP_PASSWORD: 'p' };
+    expect(mailerConfigFromEnv(auth)!.requireTLS).toBe(true);
+    expect(mailerConfigFromEnv({ ...auth, SMTP_SECURE: 'false' })!.requireTLS).toBe(true);
+    // TLS direto já protege a conexão inteira.
+    expect(mailerConfigFromEnv({ ...auth, SMTP_PORT: '465' })!.requireTLS).toBe(false);
+    expect(mailerConfigFromEnv({ ...auth, SMTP_SECURE: 'true' })!.requireTLS).toBe(false);
+    // Opt-out explícito para relay local confiável.
+    expect(mailerConfigFromEnv({ ...auth, SMTP_SECURE: 'none' })!.requireTLS).toBe(false);
+    expect(mailerConfigFromEnv({ ...auth, SMTP_SECURE: ' NONE ' })!.requireTLS).toBe(false);
+  });
+
+  it('relay sem autenticação (ex.: Mailpit) não exige STARTTLS', () => {
+    const c = mailerConfigFromEnv({ SMTP_HOST: 'mailpit', SMTP_PORT: '1025' })!;
+    expect(c.secure).toBe(false);
+    expect(c.requireTLS).toBe(false);
   });
 
   it('autenticação só com SMTP_USER', () => {

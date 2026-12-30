@@ -54,13 +54,20 @@ export interface TenantAlert {
   key: string;
   title: string;
   items: string[];
+  /**
+   * Opcional: chave de cada item (mesma ordem de `items`). Com ela, a deduplicação é por
+   * item: o e-mail leva só os itens sem aviso nas últimas 6 h e não é enviado se nenhum
+   * for novo. Sem ela, `key` deduplica o alerta inteiro.
+   */
+  itemKeys?: string[];
   /** Caminho no painel, ex.: "/tags". */
   path: string;
 }
 
 /**
  * Avisa por e-mail os proprietários e admins ativos da empresa. Respeita a preferência
- * da empresa (notifyEmailAlerts) e deduplica por 6 h no Redis. Nunca lança: falhar o
+ * da empresa (notifyEmailAlerts) e deduplica por 6 h no Redis (por alerta ou, com
+ * `itemKeys`, por item). Nunca lança: falhar o
  * alerta não pode derrubar o monitoramento nem o envio de conversões.
  */
 export async function sendTenantAlert(ctx: WorkerContext, tenantId: string, alert: TenantAlert): Promise<number> {
@@ -72,11 +79,31 @@ export async function sendTenantAlert(ctx: WorkerContext, tenantId: string, aler
     });
     if (!tenant || tenant.status !== 'ACTIVE' || !tenant.notifyEmailAlerts) return 0;
 
-    const dedupeKey = `alertmail:${tenantId}:${alert.key}`;
-    const fresh = await ctx.redis.set(dedupeKey, '1', 'EX', ALERT_DEDUPE_SECONDS, 'NX');
-    if (fresh !== 'OK') return 0;
+    const prefix = `alertmail:${tenantId}:${alert.key}`;
+    // Chaves gravadas nesta chamada: liberadas se o agendamento falhar.
+    const claimed: string[] = [];
+    const claim = async (dedupeKey: string) => {
+      const ok = (await ctx.redis.set(dedupeKey, '1', 'EX', ALERT_DEDUPE_SECONDS, 'NX')) === 'OK';
+      if (ok) claimed.push(dedupeKey);
+      return ok;
+    };
 
     try {
+      let pending: string[];
+      if (alert.itemKeys) {
+        const fresh = new Map<string, boolean>();
+        pending = [];
+        for (let i = 0; i < alert.items.length; i++) {
+          const dedupeKey = `${prefix}:${alertKey([alert.itemKeys[i] ?? alert.items[i]])}`;
+          let isNew = fresh.get(dedupeKey);
+          if (isNew === undefined) fresh.set(dedupeKey, (isNew = await claim(dedupeKey)));
+          if (isNew) pending.push(alert.items[i]);
+        }
+      } else {
+        pending = (await claim(prefix)) ? alert.items : [];
+      }
+      if (!pending.length) return 0;
+
       const members = await ctx.system.tenantUser.findMany({
         where: { tenantId, status: 'ACTIVE', role: { in: ['OWNER', 'ADMIN'] }, user: { status: 'ACTIVE' } },
         select: { user: { select: { name: true, email: true } } },
@@ -85,7 +112,7 @@ export async function sendTenantAlert(ctx: WorkerContext, tenantId: string, aler
       // Domínio próprio ativo: o link abre o painel com a marca da empresa.
       const base = tenant.customDomain && tenant.customDomainStatus === 'ACTIVE' ? `https://${tenant.customDomain}` : ctx.appUrl;
       const panelUrl = `${base}${alert.path.startsWith('/') ? alert.path : `/${alert.path}`}`;
-      const items = alert.items.slice(0, 50).map((i) => String(i).slice(0, 500));
+      const items = pending.slice(0, 50).map((i) => String(i).slice(0, 500));
       await ctx.queue(QUEUES.EMAILS).addBulk(
         members.map(({ user }) => {
           const data: EmailJob = {
@@ -96,11 +123,11 @@ export async function sendTenantAlert(ctx: WorkerContext, tenantId: string, aler
           return { name: data.template, data, opts: { ...EMAIL_JOB_OPTIONS } };
         }),
       );
-      ctx.log.info({ tenantId, key: alert.key, recipients: members.length }, 'alerta por e-mail agendado');
+      ctx.log.info({ tenantId, key: alert.key, items: items.length, recipients: members.length }, 'alerta por e-mail agendado');
       return members.length;
     } catch (err) {
       // Libera a deduplicação para a próxima verificação tentar de novo.
-      await ctx.redis.del(dedupeKey).catch(() => undefined);
+      if (claimed.length) await ctx.redis.del(...claimed).catch(() => undefined);
       throw err;
     }
   } catch (err: any) {

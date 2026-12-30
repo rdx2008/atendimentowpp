@@ -37,6 +37,56 @@ export const EVOLUTION_WEBHOOK_EVENTS = [
   'SEND_MESSAGE',
 ] as const;
 
+/** Consultas ao /instance/connect enquanto o código de pareamento da nova sessão não chega. */
+const PAIRING_POLLS = 6;
+
+/**
+ * A instância já tem uma sessão pareada que só está reconectando (estado "connecting" sem QR).
+ * Pedir um código exigiria o logout, que desvincula o aparelho do celular e apaga a sessão.
+ */
+export class EvolutionAlreadyPairedError extends IntegrationError {
+  constructor() {
+    super(
+      'Este WhatsApp já está vinculado e está apenas reconectando. Aguarde a reconexão ou desconecte o número antes de gerar um código de pareamento.',
+      null,
+      null,
+      false,
+    );
+    this.name = 'EvolutionAlreadyPairedError';
+  }
+}
+
+/**
+ * Número para o código de pareamento: só dígitos com DDI, mantidos como digitados.
+ * Ao contrário de `normalizePhone`, não insere o nono dígito: o Baileys registra o aparelho
+ * exatamente nesse número, e contas brasileiras antigas ainda têm ID sem o 9 (55 DD 8XXX-XXXX).
+ * Sem DDI (10/11 dígitos, sem "+" ou "00"), assume Brasil (55). Inválido => null.
+ */
+export function pairingPhoneDigits(raw: string): string | null {
+  const international = /^\s*(\+|00)/.test(raw || '');
+  let digits = (raw || '').replace(/\D/g, '');
+  if (international) {
+    digits = digits.replace(/^00/, '');
+  } else {
+    if (digits.startsWith('0') && (digits.length === 11 || digits.length === 12)) digits = digits.slice(1);
+    if (digits.length === 10 || digits.length === 11) digits = '55' + digits;
+  }
+  const valid = digits.startsWith('55') ? digits.length === 12 || digits.length === 13 : digits.length >= 10 && digits.length <= 15;
+  return valid ? digits : null;
+}
+
+/**
+ * Sessão com credenciais (já pareada)? `ownerJid` é gravado ao abrir a conexão e não é
+ * limpo no logout; mas um QR só é emitido para sessão sem credenciais, e a Evolution grava
+ * `connectionStatus: 'connecting'` justamente ao emitir o QR. Logo: dono salvo e nenhum QR
+ * depois da última conexão => sessão pareada (reconectando).
+ */
+function hasPairedSession(inst: any): boolean {
+  const owner = inst?.ownerJid || inst?.instance?.owner;
+  const status = String(inst?.connectionStatus ?? inst?.instance?.status ?? '').toLowerCase();
+  return !!owner && status !== 'connecting';
+}
+
 function mapState(state?: string): ConnectionStatus {
   switch ((state || '').toLowerCase()) {
     case 'open':
@@ -181,9 +231,12 @@ export class EvolutionProvider implements WhatsAppProvider {
    * Com `opts.pairingPhone`, pede também o código de pareamento ("Conectar com número
    * de telefone"): `GET /instance/connect/{instance}?number=<DDI+DDD+número>`. A Evolution
    * só usa o número quando a instância está fechada (no estado "connecting" ela devolve a
-   * sessão de QR já aberta), por isso uma sessão pendente é encerrada antes. O código é
-   * pedido ~1 s após o primeiro QR do socket; enquanto não chega, consultamos de novo.
-   * O QR Code continua válido como alternativa.
+   * sessão de QR já aberta), por isso uma sessão de QR pendente é encerrada antes; uma
+   * sessão já pareada que só está reconectando não é tocada (EvolutionAlreadyPairedError).
+   * O código é pedido ~1 s após o primeiro QR do novo socket e a Evolution não limpa o
+   * código anterior ao reiniciar: guardamos o código da sessão antiga e consultamos de novo
+   * até chegar um diferente; se não chegar a tempo, não devolvemos o antigo
+   * (`pairingCodeError`). O QR Code continua válido como alternativa.
    */
   async connect(account: ProviderAccount, opts: ConnectOptions = {}): Promise<ConnectResult> {
     const name = account.instanceName!;
@@ -194,8 +247,12 @@ export class EvolutionProvider implements WhatsAppProvider {
     const pollMs = this.opts.pairingPollMs ?? 1500;
     let credentials: Record<string, string> | undefined;
     const withCreds = () => (credentials ? { ...account, credentials: { ...account.credentials, ...credentials } } : account);
+    // Código/QR da sessão encerrada: a Evolution continua devolvendo-os até o novo socket gerar outros.
+    let staleCode: string | null = null;
+    let staleQr: string | null = null;
 
-    if (!(await this.instanceExists(name))) {
+    const info = await this.fetchInstance(name);
+    if (!info) {
       const created = await this.createInstance(account, pairingNumber);
       credentials = created.credentials;
       const qr = created.qrcode;
@@ -208,7 +265,15 @@ export class EvolutionProvider implements WhatsAppProvider {
         const state = await this.rawState(account);
         if (state === 'open') return { ...(await this.getConnectionState(account)), credentials };
         if (state !== 'close') {
-          // Sessão de QR pendente (sem número ou com outro número): reinicia para parear.
+          // "connecting" também é uma sessão pareada reconectando: o logout a desvincularia.
+          if (hasPairedSession(info)) throw new EvolutionAlreadyPairedError();
+          // Sessão de QR pendente (sem número ou com outro número): guarda o código atual
+          // (no estado "connecting" esta consulta só lê o QR) e reinicia para parear.
+          const current = await fetchJson(this.url(`/instance/connect/${encodeURIComponent(name)}`), { headers: this.headers(account) })
+            .then((r) => r.data)
+            .catch(() => null);
+          staleCode = current?.pairingCode || null;
+          staleQr = current?.base64 || null;
           await this.disconnect(account).catch(() => undefined);
           await this.sleep(pollMs);
         }
@@ -226,9 +291,10 @@ export class EvolutionProvider implements WhatsAppProvider {
     const acc = withCreds();
     const connectUrl = this.url(`/instance/connect/${encodeURIComponent(name)}${pairingNumber ? `?number=${pairingNumber}` : ''}`);
     let { data } = await fetchJson(connectUrl, { headers: this.headers(acc) });
-    // Aguarda o código de pareamento (o número segue em toda consulta: se a sessão anterior
-    // ainda estava fechando, a próxima chamada já abre a nova com o número).
-    for (let i = 0; pairingNumber && i < 4 && data?.instance?.state !== 'open' && !data?.pairingCode && !data?.pairingCodeError; i++) {
+    // Aguarda o código de pareamento da nova sessão (o número segue em toda consulta: se a
+    // sessão anterior ainda estava fechando, a próxima chamada já abre a nova com o número).
+    const freshCode = (d: any): string | null => (d?.pairingCode && d.pairingCode !== staleCode ? String(d.pairingCode) : null);
+    for (let i = 0; pairingNumber && i < PAIRING_POLLS && data?.instance?.state !== 'open' && !freshCode(data) && !data?.pairingCodeError; i++) {
       await this.sleep(pollMs);
       ({ data } = await fetchJson(connectUrl, { headers: this.headers(acc) }));
     }
@@ -236,11 +302,17 @@ export class EvolutionProvider implements WhatsAppProvider {
       const state = await this.getConnectionState(acc);
       return { ...state, credentials };
     }
+    const pairingCode = pairingNumber ? freshCode(data) : (data?.pairingCode ?? null);
+    const qrCodeBase64 = data?.base64 && data.base64 !== staleQr ? data.base64 : null;
+    let pairingCodeError = data?.pairingCodeError ? String(data.pairingCodeError) : null;
+    if (pairingNumber && !pairingCode && !pairingCodeError) {
+      pairingCodeError = 'O WhatsApp ainda não gerou um novo código para este número. Aguarde alguns segundos e toque em "Gerar novo código".';
+    }
     return {
-      status: data?.base64 || data?.pairingCode ? 'QR_REQUIRED' : 'CONNECTING',
-      qrCodeBase64: data?.base64 ?? null,
-      pairingCode: data?.pairingCode ?? null,
-      ...(data?.pairingCodeError ? { pairingCodeError: String(data.pairingCodeError) } : {}),
+      status: qrCodeBase64 || pairingCode ? 'QR_REQUIRED' : 'CONNECTING',
+      qrCodeBase64,
+      pairingCode,
+      ...(pairingCodeError ? { pairingCodeError } : {}),
       credentials,
     };
   }
@@ -269,16 +341,21 @@ export class EvolutionProvider implements WhatsAppProvider {
     });
   }
 
-  private async instanceExists(name: string): Promise<boolean> {
+  /** Registro da instância em /instance/fetchInstances (null se não existe). */
+  private async fetchInstance(name: string): Promise<any | null> {
     try {
       const { data } = await fetchJson(this.url(`/instance/fetchInstances?instanceName=${encodeURIComponent(name)}`), {
         headers: { apikey: this.opts.globalApiKey },
       });
-      return Array.isArray(data) ? data.length > 0 : !!data;
+      return (Array.isArray(data) ? data[0] : data) || null;
     } catch (err: any) {
-      if (err instanceof IntegrationError && (err.status === 404 || err.status === 400)) return false;
+      if (err instanceof IntegrationError && (err.status === 404 || err.status === 400)) return null;
       throw err;
     }
+  }
+
+  private async instanceExists(name: string): Promise<boolean> {
+    return !!(await this.fetchInstance(name));
   }
 
   async getConnectionState(account: ProviderAccount) {
